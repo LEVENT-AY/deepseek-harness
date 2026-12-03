@@ -46,3 +46,28 @@ jobs:
           path: apps/web/dist/
           retention-days: 7
           if-no-files-found: error
+
+      - name: Package matching AYA client runtime
+        run: |
+          set -eu
+          test -s packages/client/ui-brand-official/lib/client.js
+          test -s packages/client/ui-conversation/lib/client.js
+          mkdir -p aya-runtime/@deepseek-ai/dsh-web-frontend
+          mkdir -p aya-runtime/@deepseek-ai/dsh-client-ui-brand-official
+          mkdir -p aya-runtime/@deepseek-ai/dsh-client-ui-conversation
+          cp -a apps/web/dist aya-runtime/@deepseek-ai/dsh-web-frontend/
+          cp -a packages/client/ui-brand-official/lib aya-runtime/@deepseek-ai/dsh-client-ui-brand-official/
+          cp -a packages/client/ui-conversation/lib aya-runtime/@deepseek-ai/dsh-client-ui-conversation/
+          printf '%s\n' "$GITHUB_SHA" > aya-runtime/SOURCE_COMMIT
+          printf '%s\n' '0.2.3-alpha.3' > aya-runtime/DSH_VERSION
+          tar -czf aya-harness-client-runtime.tar.gz -C aya-runtime .
+          sha256sum aya-harness-client-runtime.tar.gz > aya-harness-client-runtime.tar.gz.sha256
+
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: aya-harness-client-runtime
+          path: |
+            aya-harness-client-runtime.tar.gz
+            aya-harness-client-runtime.tar.gz.sha256
+          retention-days: 7
+          if-no-files-found: error
