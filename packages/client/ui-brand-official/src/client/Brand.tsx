@@ -1,19 +1,16 @@
-import { BrandWordmark, FishLogo } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SidebarBrandMarkOwnerProps } from '@deepseek-ai/dsh-client-ui-sidebar/client'
 
-/**
- * Render the official mark with the presentation requested by its host surface.
- * @param props - Host-supplied mark presentation.
- * @returns the official whale mark.
- */
 export function OfficialBrandMark({ size }: SidebarBrandMarkOwnerProps) {
-  return <FishLogo size={size} />
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="9" fill="#7953C7" />
+      <path d="M8 24L16 7L24 24M11 18H21"
+        fill="none" stroke="white" strokeWidth="2.8"
+        strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
 }
 
-/**
- * Render the official name artwork without its independently slotted mark.
- * @returns the official name wordmark.
- */
 export function OfficialBrandName() {
-  return <BrandWordmark includeMark={false} />
+  return <span style={{ fontWeight: 700, letterSpacing: '0.04em' }}>AYA SOFIA</span>
 }

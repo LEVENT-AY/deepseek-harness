@@ -1,0 +1,48 @@
+name: AYA Harness Build
+
+on:
+  push:
+    branches: [aya-custom]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DSH_TELEMETRY_DISABLED: '1'
+  DSH_CLIENT_TITLE: 'AYA SOFIA'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v5.0.0
+
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24.22.3'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build AYA Harness
+        run: pnpm run build:artifacts --serial
+
+      - name: Verify output
+        run: |
+          test -s apps/web/dist/index.html
+          test -s apps/cli/lib/bin.js
+          echo AYA_BUILD_PASS
+
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: aya-harness-web
+          path: apps/web/dist/
+          retention-days: 7
+          if-no-files-found: error
