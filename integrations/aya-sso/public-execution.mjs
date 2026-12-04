@@ -22,7 +22,7 @@ export function createNativePolicyClient(env=process.env){
    req.end(payload)
   })
  }
- return {async policy(identity,signal){return (await post('native-policy',identity,signal)).policy},reserve(body,signal){return post('native-reserve',body,signal)}}
+ return {async policy(identity,signal){return (await post('native-policy',identity,signal)).policy},reserve(body,signal){return post('native-reserve',body,signal)},settle(body){return post('native-settle',body)}}
 }
 
 /** Bound text-only provider attempts at the final LLM seam. A reservation is
@@ -67,7 +67,27 @@ export function installPublicExecution(ctx,resolveIdentity,client){
    const result=await client.reserve(attempt,options.signal)
    if(result?.ok!==true||result.reserved!==attempt.inputTokens+attempt.maxOutputTokens)throw Error('AYA_NATIVE_RESERVATION_DENIED')
    options.signal?.throwIfAborted()
-   yield* next()
+   let actual,ambiguous=false,finished=false
+   const reservationId=result.reservationId
+   for await(const chunk of next()){
+    if(chunk.type==='usage'){
+     const total=chunk.usage?.totalTokens
+     if(Number.isSafeInteger(total)&&total>0){
+      // A differing exact total is ambiguous: retain the reservation.
+      if(actual!==undefined&&actual!==total)ambiguous=true
+      actual=total
+     }
+    }
+    if(chunk.type==='finish'&&!finished){
+     finished=true
+     if(['stop','max-tokens'].includes(chunk.reason?.kind)&&!options.signal?.aborted&&!ambiguous&&Number.isSafeInteger(actual)&&actual<=result.reserved&&typeof reservationId==='string'&&/^[a-f0-9]{64}$/.test(reservationId)){
+      // A bounded, authenticated, one-time refund. Settlement failure must
+      // not discard an already generated response; the reservation remains.
+      await client.settle({reservationId,actual}).catch(()=>undefined)
+     }
+    }
+    yield chunk
+   }
   }finally{
    const n=(active.get(key)??1)-1
    if(n>0)active.set(key,n);else active.delete(key)
