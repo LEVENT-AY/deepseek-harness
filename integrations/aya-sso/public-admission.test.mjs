@@ -36,7 +36,7 @@ try{
  assert.deepEqual(policy.bindings(b.principal).map(x=>x.resource.id).filter(Boolean),['b','b-session'])
  assert.deepEqual(policy.bindings({...a.principal,subject:'missing'}),[])
  assert.equal(auth({...req,signal:AbortSignal.abort()}),undefined)
- assert.equal(auth(issue('a','GUEST')),undefined)
+ assert.equal(auth(issue('a','GUEST',Math.floor(Date.now()/1000)-1)),undefined)
  assert.equal(a.signal.aborted,true)
  assert.deepEqual(policy.bindings(a.principal),[])
  cleanup()
