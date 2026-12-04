@@ -68,6 +68,19 @@ jobs:
           (root/'package.json').write_text(json.dumps({'name':'aya-native-runtime','version':'1.0.0','private':True,'dependencies':deps}))
           print('Packed dependencies:',len(deps))
           PY
+          cat > "$context/aya-entrypoint.sh" <<'SH'
+          #!/bin/sh
+          set -eu
+          cli=/opt/aya-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js
+          if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
+            exec node "$cli" "$@"
+          fi
+          # Bind a single concrete container address, never a wildcard.
+          # This public runtime must join exactly one private Docker network.
+          ip="$(node -e 'const a=Object.values(require("node:os").networkInterfaces()).flat().filter(x=>!x.internal&&x.family==="IPv4");if(a.length!==1)process.exit(1);process.stdout.write(a[0].address)')"
+          exec node "$cli" "$@" --host "$ip"
+          SH
+          chmod 0755 "$context/aya-entrypoint.sh"
           cat > "$context/Dockerfile" <<'DOCKER'
           FROM node:24.22.3-bookworm-slim AS install
           WORKDIR /opt/aya-runtime
@@ -85,8 +98,9 @@ jobs:
           USER node
           WORKDIR /data/workspaces
           EXPOSE 3080
-          ENTRYPOINT ["node","/opt/aya-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js"]
-          CMD ["--profile","web","--patch","/opt/aya-sso/public-profile.patch.yml","--no-open","--host","0.0.0.0","--port","3080"]
+          COPY aya-entrypoint.sh /usr/local/bin/aya-entrypoint
+          ENTRYPOINT ["/usr/local/bin/aya-entrypoint"]
+          CMD ["--profile","web","--patch","/opt/aya-sso/public-profile.patch.yml","--no-open","--port","3080"]
           DOCKER
           docker build --label "org.opencontainers.image.revision=$SOURCE_SHA" --tag aya-native-harness:$SOURCE_SHA "$context"
           docker run --rm --network none aya-native-harness:$SOURCE_SHA --version
