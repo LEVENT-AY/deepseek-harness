@@ -15,6 +15,7 @@ let auth,policy,cleanup,created=0
 const workspaces=['a','b'].map(subject=>({id:subject,path:publicWorkspacePath(root,{kind:'aya-user',identityKind:'account',subject}),sessionIds:[subject+'-session']}))
 const ctx={
  effect(fn){cleanup=fn()},
+ on(name,handler){assert.equal(name,'aya-public/workspace');assert.equal(typeof handler,'function')},
  remoteAccess:{registerPolicy(kind,p){assert.equal(kind,'aya-user');policy=p},invalidate(){}},
  workspaceRegistry:{list:()=>workspaces},
  connection:{
