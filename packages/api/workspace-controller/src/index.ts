@@ -47,7 +47,7 @@ type ResolvedConfig = Config & { documentsLookupTimeoutMs: number }
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
-    /** Optional deployment admission for a non-owner's default workspace. */
+    /** Optional deployment admission for an AYA non-owner's default workspace. @mode waterfall */
     'aya-public/workspace'(principal: Principal, signal: AbortSignal, next: () => Promise<Workspace | undefined>): Promise<Workspace | undefined>
   }
   interface Context {
@@ -108,7 +108,7 @@ export class WorkspaceController extends TypertRemoteService {
   @Remote('initializeDefault')
   async initializeDefault(signal: AbortSignal): Promise<WorkspaceValue | undefined> {
     const principal = principalOf(this.ctx.invocation)
-    if (principal !== undefined) {
+    if (principal !== undefined && String(principal.kind) === 'aya-user') {
       const workspace = await this.ctx.waterfall('aya-public/workspace', principal, signal, () => Promise.resolve(undefined))
       if (workspace === undefined) throw new RemoteError('gateway/bad-request', 'Public workspace unavailable', {})
       return { workspace: workspaceView(workspace) }
