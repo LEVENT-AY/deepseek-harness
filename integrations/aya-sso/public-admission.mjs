@@ -1,7 +1,7 @@
 import { createPublicKey } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { verifyPublicAssertion } from './public-assertion.mjs'
-import { publicWorkspaceBindings } from './public-workspace-policy.mjs'
+import { publicWorkspaceBindings, ensurePublicWorkspace } from './public-workspace-policy.mjs'
 
 export const name = 'aya-public-admission'
 export const inject = ['connection','connection.authentication','remoteAccess','workspaceRegistry']
@@ -33,6 +33,15 @@ export function apply(ctx) {
       const workspaces=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
       return publicWorkspaceBindings(root,entry.claim,workspaces)
     },
+  })
+  ctx.on('aya-public/workspace', async (principal,signal,next)=>{
+    if(principal.kind!=='aya-user')return next()
+    const entry=peers.get(idOf(principal))
+    if(!entry||entry.peer.principal!==principal||entry.peer.signal.aborted||entry.claim.expiresAt<=Math.floor(Date.now()/1000))return undefined
+    const workspace=await ensurePublicWorkspace(root,principal,ctx.workspaceRegistry,signal)
+    if(entry.peer.signal.aborted||peers.get(idOf(principal))!==entry)return undefined
+    ctx.remoteAccess.invalidate(principal)
+    return workspace
   })
   ctx.connection.authentication.register({
     authenticate(request){
