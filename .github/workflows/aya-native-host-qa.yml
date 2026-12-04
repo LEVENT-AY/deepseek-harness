@@ -1,0 +1,94 @@
+name: AYA native Host build and smoke
+on:
+  pull_request:
+    branches: [aya-sso-candidate]
+    paths:
+      - "integrations/aya-sso/**"
+      - "packages/api/session-controller/**"
+      - "packages/api/workspace-controller/**"
+      - "packages/core/agent-loop/**"
+      - ".github/workflows/aya-native-host-qa.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: aya-native-host-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      DSH_TELEMETRY_DISABLED: '1'
+      DSH_GATE_CONCURRENCY: '2'
+      DSH_GATE_FAIL_FAST: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5.0.0
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24.22.3'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build actual CLI, native Host and Web client
+        run: pnpm run build --serial
+      - name: Boot isolated public profile and check actual HTTP admission
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { generateKeyPairSync, randomBytes, sign } from 'node:crypto'
+          import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+          import { tmpdir } from 'node:os'
+          import { join, resolve } from 'node:path'
+          import { spawn } from 'node:child_process'
+          import { setTimeout as sleep } from 'node:timers/promises'
+          const temp = await mkdtemp(join(tmpdir(),'aya-host-qa-'))
+          const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+          const root = join(temp,'workspaces')
+          await mkdir(root,{mode:0o700})
+          const plugin = resolve('integrations/aya-sso/public-admission.mjs')
+          const patch = join(temp,'public.patch.yml')
+          await writeFile(patch,(await readFile('integrations/aya-sso/public-profile.patch.yml','utf8')).replace('/opt/aya-sso/public-admission.mjs',plugin))
+          const port = 18987
+          const env = {...process.env,DSH_HOME:join(temp,'home'),AYA_HARNESS_PUBLIC_READ_PILOT:'true',AYA_HARNESS_PUBLIC_EXECUTION_PILOT:'true',AYA_HARNESS_PUBLIC_WORKSPACE_ROOT:root,AYA_HARNESS_SSO_PUBLIC_KEY_B64:publicKey.export({type:'spki',format:'der'}).toString('base64'),AYA_HARNESS_NATIVE_RUNTIME_KEY:randomBytes(32).toString('hex'),AYA_HARNESS_NATIVE_POLICY_URL:'http://aya-native-policy-internal:3100'}
+          const child = spawn(process.execPath,['apps/cli/lib/bin.js','--profile','web','--patch',patch,'--no-open','--host','127.0.0.1','--port',String(port)],{env,stdio:['ignore','pipe','pipe']})
+          let output=''
+          for(const stream of [child.stdout,child.stderr])stream.on('data',b=>{output=(output+b.toString()).slice(-16000)})
+          const origin='http://127.0.0.1:'+port
+          const token=(kind,sub,plan)=>{
+            const now=Math.floor(Date.now()/1000)
+            const body='v1.'+Buffer.from(JSON.stringify({iss:'aya-sofia',aud:'aya-harness-public',sub,kind,plan,iat:now,exp:now+30,jti:randomBytes(16).toString('base64url'),...(kind==='guest'?{clientIp:'192.0.2.5'}:{})})).toString('base64url')
+            return body+'.'+sign(null,Buffer.from(body),privateKey).toString('base64url')
+          }
+          const request=(path,assertion)=>fetch(origin+path,{redirect:'manual',signal:AbortSignal.timeout(3000),headers:assertion?{'X-AYA-Harness-Assertion':assertion}:{}})
+          try{
+            let ready=false
+            for(let n=0;n<90;n++){
+              if(child.exitCode!==null)throw Error('Native Host exited during startup')
+              try{const r=await request('/');await r.text();if(r.status===401){ready=true;break}if(r.status===200)throw Error('Unexpected unauthenticated index')}catch(e){if(e.message==='Unexpected unauthenticated index')throw e}
+              await sleep(1000)
+            }
+            assert.ok(ready,'Host did not reach authenticated index readiness')
+            assert.equal((await request('/', 'invalid')).status,401)
+            for(const [kind,sub,plan] of [['guest','a'.repeat(48),'GUEST'],['guest','b'.repeat(48),'GUEST'],['account','test-account','PRO']]){
+              const response=await request('/',token(kind,sub,plan))
+              assert.equal(response.status,200)
+              assert.match(response.headers.get('content-type')??'',/text\/html/)
+              assert.match(await response.text(),/__DSH_BOOT__/)
+            }
+            assert.equal((await request('/',token('account','test-admin','ADMIN'))).status,401)
+            assert.equal((await request('/?token=not-an-owner-token')).status,401)
+            console.log('NATIVE_HOST_HTTP_ADMISSION=PASS')
+          }catch(error){
+            console.error(output.replace(/token=[^\s&]+/g,'token=[redacted]'))
+            throw error
+          }finally{
+            child.kill('SIGTERM')
+            await Promise.race([new Promise(r=>child.once('exit',r)),sleep(3000)])
+            if(child.exitCode===null)child.kill('SIGKILL')
+            await rm(temp,{recursive:true,force:true})
+          }
+          NODE
