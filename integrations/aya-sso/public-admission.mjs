@@ -1,7 +1,11 @@
 import { createPublicKey } from 'node:crypto'
 import { isAbsolute } from 'node:path'
+import { isIP } from 'node:net'
 import { verifyPublicAssertion } from './public-assertion.mjs'
-import { publicWorkspaceBindings, ensurePublicWorkspace } from './public-workspace-policy.mjs'
+import { publicWorkspaceBindings, ensurePublicWorkspace, publicWorkspacePath } from './public-workspace-policy.mjs'
+
+import { createNativePolicyClient, installPublicExecution } from './public-execution.mjs'
+import { installPublicSessionHooks, publicPromptSections } from './public-session-policy.mjs'
 
 export const name = 'aya-public-admission'
 export const inject = ['connection','connection.authentication','remoteAccess','workspaceRegistry']
@@ -16,6 +20,7 @@ export function apply(ctx) {
   if(!root||!isAbsolute(root)||!encoded) throw Error('AYA_PUBLIC_CONFIG_INVALID')
   const key=createPublicKey({key:Buffer.from(encoded,'base64'),format:'der',type:'spki'})
   if(key.asymmetricKeyType!=='ed25519') throw Error('AYA_PUBLIC_CONFIG_INVALID')
+  const execution=process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT==='true'
   const peers=new Map()
   const idOf=p=>JSON.stringify([p.identityKind,p.subject])
   function drop(id,entry){
@@ -31,7 +36,7 @@ export function apply(ctx) {
       const entry=peers.get(idOf(principal))
       if(!entry||entry.peer.principal.plan!==principal.plan||entry.peer.signal.aborted)return []
       const workspaces=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
-      return publicWorkspaceBindings(root,entry.claim,workspaces)
+      return publicWorkspaceBindings(root,entry.claim,workspaces,Math.floor(Date.now()/1000),execution)
     },
   })
   ctx.on('aya-public/workspace', async (principal,signal,next)=>{
@@ -43,6 +48,36 @@ export function apply(ctx) {
     ctx.remoteAccess.invalidate(principal)
     return workspace
   })
+  if(execution){
+    const client=createNativePolicyClient()
+    const entryFor=principal=>{const entry=peers.get(idOf(principal));return entry?.peer.principal===principal?entry:undefined}
+    function resolveIdentity(sessionId){
+      if(typeof sessionId!=='string'||!sessionId)return undefined
+      const workspaces=ctx.workspaceRegistry.list().filter(w=>w.sessionIds.includes(sessionId))
+      if(workspaces.length!==1)return undefined
+      for(const entry of peers.values()){
+        if(entry.peer.signal.aborted||entry.claim.expiresAt<=Math.floor(Date.now()/1000))continue
+        if(publicWorkspacePath(root,entry.claim)===workspaces[0].path)return {kind:entry.claim.identityKind,id:entry.claim.subject,clientIp:entry.clientIp}
+      }
+    }
+    installPublicSessionHooks(ctx,root,entryFor,client)
+    installPublicExecution(ctx,resolveIdentity,client)
+    ctx.on('system-prompt/assemble',async(_assembly,context,next)=>{
+      const current=await next()
+      if(!context.session)return current
+      const identity=resolveIdentity(context.session.id)
+      if(!identity)throw Error('AYA_NATIVE_SESSION_DENIED')
+      const policy=await client.policy({kind:identity.kind,id:identity.id},context.signal)
+      return {...current,sections:[...current.sections.filter(s=>s.name!=='aya:global'&&s.name!=='aya:plan'),...publicPromptSections(policy)]}
+    })
+    ctx.on('aya-public/output-limit',async(sessionId,signal,next)=>{
+      const identity=resolveIdentity(sessionId)
+      if(!identity)throw Error('AYA_NATIVE_SESSION_DENIED')
+      const policy=await client.policy({kind:identity.kind,id:identity.id},signal)
+      if(!Number.isSafeInteger(policy?.maxOutputTokens)||policy.maxOutputTokens<1||policy.maxOutputTokens>32768)throw Error('AYA_NATIVE_OUTPUT_LIMIT')
+      return policy.maxOutputTokens
+    })
+  }
   ctx.connection.authentication.register({
     authenticate(request){
       if(request.signal?.aborted||request.socket?.destroyed)return undefined
@@ -50,6 +85,10 @@ export function apply(ctx) {
       const token=h instanceof Headers?h.get('x-aya-harness-assertion'):h?.['x-aya-harness-assertion']
       const claim=verifyPublicAssertion(token,key)
       if(!claim)return undefined
+      // This header must be overwritten by the trusted private ingress, never forwarded from a browser.
+      const forwarded=h instanceof Headers?h.get('x-aya-native-client-ip'):h?.['x-aya-native-client-ip']
+      const clientIp=typeof forwarded==='string'&&isIP(forwarded)?forwarded:undefined
+      if(execution&&claim.identityKind==='guest'&&!clientIp)return undefined
       const id=idOf(claim)
       let entry=peers.get(id)
       if(entry&&entry.claim.plan!==claim.plan&&claim.expiresAt<=entry.claim.expiresAt){drop(id,entry);return undefined}
@@ -61,7 +100,7 @@ export function apply(ctx) {
         peers.set(id,entry)
       }
       // Older still-valid requests may not shorten an existing lease.
-      if(claim.expiresAt>=entry.claim.expiresAt)entry.claim=claim
+      if(claim.expiresAt>=entry.claim.expiresAt){entry.claim=claim;entry.clientIp=clientIp}
       clearTimeout(entry.timer)
       const current=entry
       entry.timer=setTimeout(()=>drop(id,current),Math.max(0,entry.claim.expiresAt*1000-Date.now()))
