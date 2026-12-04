@@ -49,7 +49,23 @@ try{
  assert.equal(called,2)
  await collect(stream(request,next))
  assert.equal(called,3)
- console.log('Native execution quota boundary PASS (mock Host)')
+ const settlements=[]
+ const reservationId='a'.repeat(64)
+ client.reserve=async a=>({ok:true,reserved:a.inputTokens+a.maxOutputTokens,reservationId})
+ client.settle=async body=>{settlements.push(body);return {ok:true,accepted:true}}
+ const usage=totalTokens=>({type:'usage',usage:{inputTokens:10,outputTokens:5,totalTokens}})
+ const stop={type:'finish',reason:{kind:'stop'}}
+ const sequence=items=>async function*(){yield* items}
+ const good=[usage(15),stop]
+ assert.deepEqual(await collect(stream(request,sequence(good))),good)
+ assert.deepEqual(settlements,[{reservationId,actual:15}])
+ for(const items of [[stop],[usage(undefined),stop],[usage(15),usage(16),stop],[usage(999999),stop],[usage(15),{type:'finish',reason:{kind:'error'}}],[usage(15)]]){
+  await collect(stream(request,sequence(items)))
+ }
+ assert.equal(settlements.length,1)
+ client.settle=async()=>{throw Error('unavailable')}
+ assert.deepEqual(await collect(stream(request,sequence(good))),good)
+ console.log('Native execution quota boundary and authoritative settlement PASS (mock Host)')
 }finally{
  if(old===undefined)delete process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT
  else process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT=old
