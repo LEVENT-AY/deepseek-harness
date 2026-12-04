@@ -71,13 +71,13 @@ jobs:
           cat > "$context/Dockerfile" <<'DOCKER'
           FROM node:24.22.3-bookworm-slim AS install
           WORKDIR /opt/aya-runtime
-          RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 make g++ && rm -rf /var/lib/apt/lists/*
+          RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 make g++ && rm -rf /var/lib/apt/lists/*
           COPY packs ./packs
           COPY package.json ./
           RUN npm install --no-audit --no-fund --loglevel=warn && node node_modules/@deepseek-ai/dsh/lib/bin.js --version && npm cache clean --force
           FROM node:24.22.3-bookworm-slim
           WORKDIR /opt/aya-runtime
-          RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git && rm -rf /var/lib/apt/lists/* && mkdir -p /data/dsh /data/workspaces && chown -R node:node /data
+          RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/* && mkdir -p /data/dsh /data/workspaces && chown -R node:node /data
           COPY --from=install /opt/aya-runtime/node_modules ./node_modules
           COPY --from=install /opt/aya-runtime/package*.json ./
           COPY integrations /opt/aya-sso
