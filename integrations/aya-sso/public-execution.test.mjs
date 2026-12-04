@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict'
+import { describePublicAttempt, installPublicExecution } from './public-execution.mjs'
+
+const identity={kind:'account',id:'account-a'}
+const request={sessionId:'a1',provider:'opencode',model:'test',maxTokens:128,messages:[{role:'user',content:[{type:'text',text:'hello'}]}]}
+const described=describePublicAttempt(request,identity)
+assert.equal(described.model,'harness:opencode/test')
+assert.ok(described.inputTokens>5)
+assert.equal(described.maxOutputTokens,128)
+assert.equal(described.clientIp,null)
+for(const bad of [
+ {...request,sessionId:undefined},
+ {...request,maxTokens:undefined},
+ {...request,maxTokens:32769},
+ {...request,tools:[{name:'shell'}]},
+ {...request,messages:[{role:'user',content:[{type:'image'}]}]},
+ {...request,model:'https://bad'},
+])assert.throws(()=>describePublicAttempt(bad,identity))
+assert.throws(()=>describePublicAttempt(request,null))
+assert.throws(()=>describePublicAttempt(request,{kind:'guest',id:'a'.repeat(48)}))
+assert.equal(describePublicAttempt(request,{kind:'guest',id:'a'.repeat(48),clientIp:'192.0.2.1'}).clientIp,'192.0.2.1')
+let guard,stream,called=0,reserved=0,allow=true
+const ctx={tools:{guard(g){guard=g}},on(name,fn){assert.equal(name,'llm/stream');stream=fn}}
+const client={async policy(){return {models:allow?[described.model]:[],maxOutputTokens:128,maxConcurrentTurns:1}},async reserve(a){reserved++;return {ok:true,reserved:a.inputTokens+a.maxOutputTokens}}}
+const old=process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT
+try{
+ process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT='true'
+ installPublicExecution(ctx,id=>id==='a1'?identity:undefined,client)
+ assert.equal(guard(),'AYA_NATIVE_TEXT_ONLY')
+ async function* next(){called++;yield {type:'finish'}}
+ async function collect(s){const out=[];for await(const c of s)out.push(c);return out}
+ assert.deepEqual(await collect(stream(request,next)),[{type:'finish'}])
+ assert.equal(called,1);assert.equal(reserved,1)
+ await assert.rejects(collect(stream({...request,sessionId:'b1'},next)))
+ allow=false
+ await assert.rejects(collect(stream(request,next)))
+ assert.equal(called,1);assert.equal(reserved,1)
+ allow=true
+ const first=stream(request,next)
+ await first.next()
+ await assert.rejects(collect(stream(request,next)),/CONCURRENCY/)
+ await first.return()
+ assert.equal(called,2);assert.equal(reserved,2)
+ client.reserve=async()=>({ok:false})
+ await assert.rejects(collect(stream(request,next)),/RESERVATION/)
+ assert.equal(called,2)
+ client.reserve=async a=>({ok:true,reserved:a.inputTokens+a.maxOutputTokens})
+ await assert.rejects(collect(stream({...request,signal:AbortSignal.abort()},next)))
+ assert.equal(called,2)
+ await collect(stream(request,next))
+ assert.equal(called,3)
+ console.log('Native execution quota boundary PASS (mock Host)')
+}finally{
+ if(old===undefined)delete process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT
+ else process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT=old
+}
