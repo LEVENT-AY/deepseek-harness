@@ -29,7 +29,7 @@ export function apply(ctx) {
   ctx.remoteAccess.registerPolicy('aya-user',{
     bindings(principal){
       const entry=peers.get(idOf(principal))
-      if(!entry||entry.peer.principal!==principal&&entry.peer.principal.plan!==principal.plan||entry.peer.signal.aborted)return []
+      if(!entry||entry.peer.principal.plan!==principal.plan||entry.peer.signal.aborted)return []
       const workspaces=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
       return publicWorkspaceBindings(root,entry.claim,workspaces)
     },
@@ -43,6 +43,7 @@ export function apply(ctx) {
       if(!claim)return undefined
       const id=idOf(claim)
       let entry=peers.get(id)
+      if(entry&&entry.claim.plan!==claim.plan&&claim.expiresAt<=entry.claim.expiresAt){drop(id,entry);return undefined}
       if(entry&&(entry.peer.signal.aborted||entry.claim.plan!==claim.plan)){drop(id,entry);entry=undefined}
       if(!entry){
         if(peers.size>=128)return undefined
