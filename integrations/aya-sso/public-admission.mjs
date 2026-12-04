@@ -8,11 +8,11 @@ import { createNativePolicyClient, installPublicExecution } from './public-execu
 import { installPublicSessionHooks, publicPromptSections } from './public-session-policy.mjs'
 
 export const name = 'aya-public-admission'
-export const inject = ['connection','connection.authentication','remoteAccess','workspaceRegistry']
+export const inject = ['connection','connection.authentication','remoteAccess','workspaceRegistry',...(process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT==='true'?['llm','tools','systemPrompt']:[])]
 
-/** Read-only integration pilot. Deliberately not mounted in the existing owner
- * Host. A later restricted public profile must disable native token/owner auth,
- * provision workspaces and pass actual transport and execution isolation QA. */
+/** Public integration pilot. Deliberately not mounted in the existing owner
+ * Host. A restricted public profile must disable native token/owner auth and
+ * pass actual transport, storage and execution isolation QA before release. */
 export function apply(ctx) {
   if(process.env.AYA_HARNESS_PUBLIC_READ_PILOT !== 'true') throw Error('AYA_PUBLIC_PILOT_DISABLED')
   const root=process.env.AYA_HARNESS_PUBLIC_WORKSPACE_ROOT
