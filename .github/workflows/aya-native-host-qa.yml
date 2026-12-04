@@ -82,6 +82,30 @@ jobs:
             assert.equal((await request('/',token('account','test-admin','ADMIN'))).status,401)
             assert.equal((await request('/?token=not-an-owner-token')).status,401)
             console.log('NATIVE_HOST_HTTP_ADMISSION=PASS')
+            async function rpc(method, assertion, args={}){
+              const rpcId=randomBytes(12).toString('hex')
+              const res=await fetch(origin+'/api/'+method,{method:'POST',signal:AbortSignal.timeout(8000),headers:{'Content-Type':'application/json','X-AYA-Harness-Assertion':assertion},body:JSON.stringify({type:'client-request',rpcId,method,payload:{args}})})
+              assert.equal(res.status,200,method)
+              const envelope=await res.json()
+              assert.equal(envelope.rpcId,rpcId)
+              return envelope.result
+            }
+            const guestA=()=>token('guest','a'.repeat(48),'GUEST')
+            const guestB=()=>token('guest','b'.repeat(48),'GUEST')
+            const wa=await rpc('workspace/initializeDefault',guestA())
+            const wb=await rpc('workspace/initializeDefault',guestB())
+            assert.equal(wa.ok,true,JSON.stringify(wa))
+            assert.equal(wb.ok,true,JSON.stringify(wb))
+            assert.notEqual(wa.value.workspace.workspaceId,wb.value.workspace.workspaceId)
+            assert.notEqual(wa.value.workspace.path,wb.value.workspace.path)
+            const again=await rpc('workspace/initializeDefault',guestA())
+            assert.equal(again.ok,true)
+            assert.equal(again.value.workspace.workspaceId,wa.value.workspace.workspaceId)
+            const denied=await rpc('workspace/rename',guestA(),{request:{workspaceId:wb.value.workspace.workspaceId,title:'forbidden'}})
+            assert.equal(denied.ok,false)
+            assert.equal(denied.error.code,'remote-access/denied')
+            assert.equal((await request('/api/file?path='+encodeURIComponent(patch),guestA())).status,403)
+            console.log('NATIVE_HOST_WORKSPACE_RPC_ISOLATION=PASS')
           }catch(error){
             console.error(output.replace(/token=[^\s&]+/g,'token=[redacted]'))
             throw error
