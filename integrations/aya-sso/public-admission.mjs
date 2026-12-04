@@ -1,6 +1,5 @@
 import { createPublicKey } from 'node:crypto'
 import { isAbsolute } from 'node:path'
-import { isIP } from 'node:net'
 import { verifyPublicAssertion } from './public-assertion.mjs'
 import { publicWorkspaceBindings, ensurePublicWorkspace, publicWorkspacePath } from './public-workspace-policy.mjs'
 
@@ -85,9 +84,7 @@ export function apply(ctx) {
       const token=h instanceof Headers?h.get('x-aya-harness-assertion'):h?.['x-aya-harness-assertion']
       const claim=verifyPublicAssertion(token,key)
       if(!claim)return undefined
-      // This header must be overwritten by the trusted private ingress, never forwarded from a browser.
-      const forwarded=h instanceof Headers?h.get('x-aya-native-client-ip'):h?.['x-aya-native-client-ip']
-      const clientIp=typeof forwarded==='string'&&isIP(forwarded)?forwarded:undefined
+      const clientIp=claim.clientIp
       if(execution&&claim.identityKind==='guest'&&!clientIp)return undefined
       const id=idOf(claim)
       let entry=peers.get(id)
