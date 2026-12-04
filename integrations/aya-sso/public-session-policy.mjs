@@ -39,3 +39,37 @@ export function publicTextPrompt(workspace,request){
  for(const p of request.content){if(p?.type!=='text'||typeof p.text!=='string')return false;bytes+=Buffer.byteLength(p.text,'utf8');if(bytes>16000)return false}
  return bytes>0&&request.content.some(p=>p.text.trim().length>0)
 }
+
+/** Read the policy at assembly time; names stay stable across admin edits. */
+export function publicPromptSections(policy){
+ if(!policy||typeof policy.globalSystemPrompt!=='string'||typeof policy.planSystemPrompt!=='string'||policy.globalSystemPrompt.length>12000||policy.planSystemPrompt.length>12000)throw Error('AYA_NATIVE_POLICY_DENIED')
+ return [
+  {name:'aya:global',order:10,text:policy.globalSystemPrompt,interpolate:false},
+  {name:'aya:plan',order:20,text:policy.planSystemPrompt,interpolate:false},
+ ]
+}
+export function installPublicSessionHooks(ctx,root,entryFor,client){
+ const live=principal=>{const entry=entryFor(principal);if(!entry||entry.peer.signal.aborted||entry.claim.expiresAt<=Math.floor(Date.now()/1000))throw Error('AYA_NATIVE_IDENTITY_DENIED');return entry}
+ const identity=principal=>({kind:principal.identityKind,id:principal.subject})
+ const owned=principal=>ownedWorkspace(root,principal,ctx.workspaceRegistry)
+ const policy=async(principal,signal)=>{live(principal);const p=await client.policy(identity(principal),signal);live(principal);if(!p)throw Error('AYA_NATIVE_POLICY_DENIED');return p}
+ ctx.on('aya-public/session-create',async(principal,request,next)=>{
+  if(principal.kind!=='aya-user')return next()
+  return publicSessionRequest(owned(principal),request,await policy(principal))
+ })
+ ctx.on('aya-public/catalog',async(principal,catalog,next)=>{
+  if(principal.kind!=='aya-user')return next()
+  return publicCatalog(catalog,await policy(principal))
+ })
+ ctx.on('aya-public/model-select',async(principal,request,next)=>{
+  if(principal.kind!=='aya-user')return next()
+  if(!owned(principal)?.sessionIds.includes(request.sessionId))return false
+  return allowedSelection(await policy(principal),request.provider,request.model)
+ })
+ ctx.on('aya-public/prompt',async(principal,request,signal,next)=>{
+  if(principal.kind!=='aya-user')return next()
+  if(!publicTextPrompt(owned(principal),request))return false
+  const p=await policy(principal,signal)
+  return typeof p.remaining==='number'&&p.remaining>0
+ })
+}
