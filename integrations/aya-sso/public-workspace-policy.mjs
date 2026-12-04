@@ -19,7 +19,7 @@ export function publicWorkspacePath(root, principal) {
 /** Only read grants on the one trusted workspace. No credentials, attachments,
  * settings, arbitrary paths, writes, model selection or execution. Use only in
  * a separate restricted public Host after storage isolation checks. */
-export function publicWorkspaceBindings(root, principal, workspaces, now=Math.floor(Date.now()/1000)) {
+export function publicWorkspaceBindings(root, principal, workspaces, now=Math.floor(Date.now()/1000), execution=false) {
   if (!Number.isSafeInteger(principal?.expiresAt) || principal.expiresAt <= now) return []
   const expected=publicWorkspacePath(root,principal)
   const owned=workspaces.filter(w=>w.path===expected)
@@ -29,10 +29,11 @@ export function publicWorkspaceBindings(root, principal, workspaces, now=Math.fl
   if(typeof workspace.id!=='string'||!workspace.id||!Array.isArray(workspace.sessionIds)) return []
   const ids=[...new Set(workspace.sessionIds)]
   if(ids.some(id=>typeof id!=='string'||!id)) return []
+  const extend=(role,actions)=>execution?{...role,actions:[...role.actions,...actions]}:role
   return [
-    {role:GLOBAL,resource:{kind:'global'}},
-    {role:WORKSPACE,resource:{kind:'workspace',id:workspace.id}},
-    ...ids.map(id=>({role:SESSION,resource:{kind:'session',id}})),
+    {role:extend(GLOBAL,['session/create','session/modelCatalog']),resource:{kind:'global'}},
+    {role:extend(WORKSPACE,['session/create']),resource:{kind:'workspace',id:workspace.id}},
+    ...ids.map(id=>({role:extend(SESSION,['session/create','session/prompt','session/selectModel','session/cancel','session/rename']),resource:{kind:'session',id}})),
   ]
 }
 
