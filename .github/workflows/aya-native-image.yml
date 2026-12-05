@@ -24,6 +24,9 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha }}
       QA_RUN: ${{ inputs.qa_run }}
       BASE_SHA: da466184277b1c66f4f356a575af3f9d6c7e9134
+      # Classic builder config digest from the original successful build.
+      BASE_CONFIG_ID: sha256:39604dce7f6f8b7cebef5aaa3c46d7b4be292a1f78ed4448c9ff87eb6ee005f3
+      # Docker 29 containerd manifest digest verified directly on Huawei.
       BASE_IMAGE_ID: sha256:bb4e1f8ea890f4f97d910dc4a08fe28260666a52b4e81b7c129488fba48b5d40
       BASE_ARCHIVE_SHA: 84bd0ed6a28c2f5514e40620bff55c9cfe8f7c59fcc71e813c3d939629809e9e
       DSH_TELEMETRY_DISABLED: '1'
@@ -62,9 +65,12 @@ jobs:
           printf '%s  image.tar.gz\n' "$BASE_ARCHIVE_SHA" | sha256sum -c -
           sha256sum -c SHA256SUMS
           test "$(cat source-sha)" = "$BASE_SHA"
-          test "$(cat image-id)" = "$BASE_IMAGE_ID"
+          test "$(cat image-id)" = "$BASE_CONFIG_ID" || { echo BASE_ARCHIVE_CONFIG_ID_MISMATCH; exit 1; }
           docker load -i image.tar.gz
-          test "$(docker image inspect "aya-native-harness:$BASE_SHA" --format '{{.Id}}')" = "$BASE_IMAGE_ID"
+          loaded="$(docker image inspect "aya-native-harness:$BASE_SHA" --format '{{.Id}}')"
+          [[ "$loaded" == "$BASE_CONFIG_ID" || "$loaded" == "$BASE_IMAGE_ID" ]] || { echo BASE_LOADED_ID_MISMATCH; exit 1; }
+          docker image inspect "aya-native-harness:$BASE_SHA" | jq -e --arg rev "$BASE_SHA" '.[0].Config.Labels["org.opencontainers.image.revision"] == $rev and .[0].RootFS.Layers == ["sha256:606229031e76a82c486df00d2565c45a89bb848a4df0fb315d9c4c47b3682530","sha256:544f881af7a2a9f25338bb275a0f3b7e09b06ea587fb113aba521928e43121bb","sha256:59d0eb3a6df14e587188c0faaca8de211c50f837925550067e43fbe2ea044ba1","sha256:9e31f09af6d6091655a6a92970818690f5c6b3c5e47b0b483aae53f205b9d1a4","sha256:79bcef9c2df5526dc963107a5878aa25ea492e88ae626c8c2e615b394bb3a469","sha256:b22d3ff3682e2042e221502573e0a884aca149b7b6c06cac5b8d756f1d74e3d0","sha256:aad1819e41e80da8f19b56707c3bb8b28b134908f1ae2c6dff685ef116387fdb","sha256:d33b283a473980a5c2514b554bc00344c80b57c0fa9756058db0a78a6c503a33","sha256:3f5d456b96a19cfb002ec2ca48890592ac2c92c7dd278e21999630c9dbb11062","sha256:f156149c3d1a7ab05c2930d0d106d79e6900ea210aa0a32f2a7a08bda8dc90c0","sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef","sha256:9f2aee1b22519f42e716991d237328359d080bd02fec28be4d412e896c4c181e"]' >/dev/null
+          echo BASE_ARCHIVE_AND_HUAWEI_ROOTFS=PASS
       - name: Assemble the small reproducible release overlay
         run: |
           set -euo pipefail
