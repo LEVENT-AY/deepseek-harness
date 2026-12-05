@@ -9,7 +9,7 @@ on:
       - "packages/core/agent-loop/**"
       - ".github/workflows/aya-native-host-qa.yml"
   push:
-    branches: [aya-native-public-pilot-20261204, aya-public-browser-fix-20261205, aya-unified-ux-v1-20261205]
+    branches: [aya-native-public-pilot-20261204, aya-public-browser-fix-20261205, aya-unified-ux-v1-20261205, aya-unified-ux-locale-v1-20261205]
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,8 +35,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Verify public UX route scope and original header geometry
-        if: github.ref_name == 'aya-unified-ux-v1-20261205'
+        if: startsWith(github.ref_name, 'aya-unified-ux-')
         run: pnpm exec vitest run packages/client/ui-conversation/tests/aya-public-surface.client.spec.ts packages/client/ui-conversation/tests/header-styles.client.spec.ts
+      - name: Verify identity-scoped browser preferences
+        if: github.ref_name == 'aya-unified-ux-locale-v1-20261205'
+        run: pnpm exec vitest run packages/client/locale/tests/aya-public-preferences.client.spec.ts
       - name: Build actual CLI, native Host and Web client
         run: pnpm run build --serial
       - name: Verify public admission fixture and native non-owner event isolation
@@ -164,11 +167,12 @@ jobs:
             const prefix='/aya-public-harness'
             const targetPath=url=>url===prefix?'/':url.startsWith(prefix+'/')?url.slice(prefix.length):undefined
             const signHeaders=req=>({...req.headers,'x-aya-harness-assertion':token('guest',browserGuest,'GUEST')})
-            const unified=process.env.GITHUB_REF_NAME==='aya-unified-ux-v1-20261205'
+            const unified=process.env.GITHUB_REF_NAME?.startsWith('aya-unified-ux-')
+            const localeQa=process.env.GITHUB_REF_NAME==='aya-unified-ux-locale-v1-20261205'
             const proxy=createServer((req,res)=>{
               if(unified && req.url==='/api/ai-builder/v5/harness/native-ui' && req.method==='GET'){
                 res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'private, no-store'})
-                return res.end(JSON.stringify({ok:true,summary:{account:'guest',plan:'GUEST',availability:'available',remainingAttempts:Math.max(0,2-(quota.get(browserGuest)??0))}}))
+                return res.end(JSON.stringify({ok:true,preferenceScope:'d'.repeat(64),summary:{account:'guest',plan:'GUEST',availability:'available',remainingAttempts:Math.max(0,2-(quota.get(browserGuest)??0))}}))
               }
               const target=targetPath(req.url)
               if(!target){res.writeHead(404);res.end();return}
@@ -270,6 +274,22 @@ jobs:
                   await verifyHeader()
                   assert.equal(quota.get(browserGuest),1)
                   console.log('AYA_PUBLIC_SINGLE_HEADER_MODEL_ACCOUNT_DESKTOP_MOBILE=PASS')
+                  if(localeQa){
+                    const choose=async(code)=>{
+                      await page.getByLabel('AYA account').click()
+                      await page.locator('[data-aya-language]').selectOption(code)
+                      await page.waitForFunction(c=>document.documentElement.lang===c&&document.documentElement.dir===(c==='ar'?'rtl':'ltr'),code)
+                      await page.keyboard.press('Escape')
+                    }
+                    await choose('ar')
+                    await page.reload()
+                    await page.getByText('QA-NATIVE-REPLY',{exact:true}).waitFor({timeout:15000})
+                    await page.waitForFunction(()=>document.documentElement.lang==='ar'&&document.documentElement.dir==='rtl')
+                    await choose('tr')
+                    await choose('en')
+                    await verifyHeader()
+                    console.log('AYA_PUBLIC_LOCALE_SWITCH_RTL_RELOAD=PASS')
+                  }
                 }
               } catch(error) {
                 console.error('AYA_BROWSER_TRACE='+JSON.stringify(trace))
