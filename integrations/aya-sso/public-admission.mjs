@@ -3,13 +3,13 @@ import { isAbsolute } from 'node:path'
 import { verifyPublicAssertion } from './public-assertion.mjs'
 import { publicWorkspaceBindings, ensurePublicWorkspace, publicWorkspacePath } from './public-workspace-policy.mjs'
 
-import { createNativePolicyClient, installPublicExecution } from './public-execution.mjs'
-import { installPublicSessionHooks, publicPromptSections } from './public-session-policy.mjs'
+import { createNativePolicyClient, installPublicExecution, registerPublicRelayAdapter } from './public-execution.mjs'
+import { installPublicSessionHooks, publicPromptSections, publicCatalog, allowedSelection } from './public-session-policy.mjs'
 import { projectRemoteBindings } from './public-project-remote.mjs'
 import { createPowerProvisionCoordinator, defaultPowerRequestId, defaultPowerSessionId, createPowerSessionQueue } from './public-project-coordinator.mjs'
 
 export const name = 'aya-public-admission'
-export const inject = ['connection','connection.authentication','remoteAccess','workspaceRegistry',...(process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT==='true'?['llm','tools','systemPrompt']:[])]
+export const inject = ['connection','connection.authentication','remoteAccess','workspaceRegistry',...((process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT==='true'||process.env.AYA_HARNESS_POWER_MODEL_PILOT==='true')?['llm','tools','systemPrompt']:[])]
 
 /** Public integration pilot. Deliberately not mounted in the existing owner
  * Host. A restricted public profile must disable native token/owner auth and
@@ -31,6 +31,8 @@ export function apply(ctx) {
   if(projectBootstrap&&!projectRead)throw Error('AYA_POWER_BOOTSTRAP_CONFIG')
   const sessionProvision=process.env.AYA_HARNESS_POWER_SESSION_PILOT==='true'
   if(sessionProvision&&!projectBootstrap)throw Error('AYA_POWER_SESSION_CONFIG')
+  const projectModels=process.env.AYA_HARNESS_POWER_MODEL_PILOT==='true'
+  if(projectModels&&(!sessionProvision||!projectClient?.relay))throw Error('AYA_POWER_MODEL_CONFIG')
   const coordinator=projectBootstrap?createPowerProvisionCoordinator({root,registry:ctx.workspaceRegistry}):undefined
   const peers=new Map()
   const idOf=p=>JSON.stringify([p.identityKind,p.subject])
@@ -79,7 +81,7 @@ export function apply(ctx) {
       const entry=peers.get(idOf(principal))
       if(!entry||entry.peer.principal.plan!==principal.plan||entry.peer.signal.aborted)return []
       const workspaces=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
-      if(projectRead)return projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces,bootstrap:projectBootstrap,sessionProvision})
+      if(projectRead)return projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces,bootstrap:projectBootstrap,sessionProvision,projectModels})
       return publicWorkspaceBindings(root,entry.claim,workspaces,Math.floor(Date.now()/1000),execution)
     },
   })
@@ -156,6 +158,46 @@ export function apply(ctx) {
       if(!projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces:current}).some(g=>g.resource.kind==='session'&&g.resource.id===created.sessionId))throw denied()
       return created
       })
+    })
+  }
+  if(projectModels){
+    // Catalog-only phase: even internal agent calls may not dispatch a turn.
+    ctx.tools.guard(()=> 'AYA_POWER_EXECUTION_NOT_READY')
+    ctx.on('llm/stream',async function*(){throw Error('AYA_POWER_EXECUTION_NOT_READY')})
+    const registry=registerPublicRelayAdapter(ctx,projectClient.relay)
+    const denied=()=>Error('AYA_POWER_MODEL_DENIED')
+    async function authorize(principal,sessionId){
+      const entry=peers.get(idOf(principal))
+      const live=()=>entry&&peers.get(idOf(principal))===entry&&entry.peer.principal===principal&&!entry.peer.signal.aborted&&entry.claim.expiresAt>Math.floor(Date.now()/1000)
+      if(!live())throw denied()
+      await entry.projectPending
+      await refreshProject(entry,true)
+      if(!live())throw denied()
+      const rows=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
+      const grants=projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces:rows})
+      if(!grants.some(g=>g.resource.kind==='workspace')||sessionId!==undefined&&!grants.some(g=>g.resource.kind==='session'&&g.resource.id===sessionId))throw denied()
+      const policy=await projectClient.policy({kind:entry.claim.identityKind,id:entry.claim.subject},entry.peer.signal)
+      if(!live()||!policy||policy.plan!==entry.claim.plan)throw denied()
+      return policy
+    }
+    ctx.on('aya-public/catalog-refresh',async(principal,next)=>{
+      if(principal.kind!=='aya-user')return next()
+      await authorize(principal)
+      await registry.refresh()
+      await authorize(principal)
+      return true
+    })
+    ctx.on('aya-public/catalog',async(principal,catalog,next)=>{
+      if(principal.kind!=='aya-user')return next()
+      return publicCatalog(catalog,await authorize(principal))
+    })
+    ctx.on('aya-public/model-select',async(principal,request,next)=>{
+      if(principal.kind!=='aya-user')return next()
+      if(typeof request?.sessionId!=='string'||!request.sessionId)return false
+      await authorize(principal,request.sessionId)
+      await registry.refresh()
+      if(!await ctx.llm.isModelInCatalog(request.provider,request.model))return false
+      return allowedSelection(await authorize(principal,request.sessionId),request.provider,request.model)
     })
   }
   if(execution){

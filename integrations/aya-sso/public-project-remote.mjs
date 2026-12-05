@@ -8,13 +8,19 @@ const workspaceRole=Object.freeze({name:'aya-project-workspace-read',resource:'w
 const sessionRole=Object.freeze({name:'aya-project-session-read',resource:'session',actions:Object.freeze(['workspace/follow','session/list','session/control','session/events','session/page','session/follow','session/projections','session/observeProjections','session/observeEvent','session/state','session/observeState'])})
 // A synchronous snapshot is accepted only for the current verified peer and
 // its short lease. Revocation must invalidate the source and RemoteAccess.
-export function projectRemoteBindings({root,principal,snapshot,workspaces,bootstrap=false,sessionProvision=false,now=Math.floor(Date.now()/1000)}){
+export function projectRemoteBindings({root,principal,snapshot,workspaces,bootstrap=false,sessionProvision=false,projectModels=false,now=Math.floor(Date.now()/1000)}){
  if(typeof root!=='string'||!isAbsolute(root)||!principal||!snapshot||!Number.isSafeInteger(principal.expiresAt)||principal.expiresAt<=now||
  !Number.isSafeInteger(snapshot.validUntil)||snapshot.validUntil<=now||
  snapshot.ownerKind!==principal.identityKind||snapshot.ownerId!==principal.subject||snapshot.plan!==principal.plan||
  !Array.isArray(snapshot.projects)||!Array.isArray(snapshot.sessions)||!Array.isArray(snapshot.artifacts)||!Array.isArray(workspaces))return []
  if(bootstrap&&snapshot.projects.length===0&&snapshot.sessions.length===0&&snapshot.artifacts.length===0)return [{role:bootstrapRole,resource:{kind:'global'}}]
- const extend=role=>sessionProvision?{...role,actions:[...role.actions,'session/create']}:role
+ const extend=role=>{
+  const actions=[...role.actions]
+  if(sessionProvision)actions.push('session/create')
+  if(projectModels&&sessionProvision&&role.resource==='global')actions.push('session/modelCatalog')
+  if(projectModels&&sessionProvision&&role.resource==='session')actions.push('session/selectModel')
+  return {...role,actions}
+ }
  const bindings=[]
  for(const project of snapshot.projects){
   const scope=admitProjectAction({...snapshot,principal,request:{action:'project/read',projectId:project?.id},now})
