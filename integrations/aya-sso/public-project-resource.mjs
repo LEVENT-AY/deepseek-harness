@@ -50,5 +50,5 @@ export function createProjectResource({claimFor,loadSnapshot,readPublished,clock
  }
 }
 export function registerProjectResource(webServer,dependencies){
- return webServer.register({kind:'exact',path:route,auth:'required',methods:['GET'],resource:createProjectResource(dependencies)})
+ return webServer.register({kind:'exact',path:route,auth:'required',resource:createProjectResource(dependencies)})
 }
