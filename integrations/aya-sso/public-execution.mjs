@@ -22,7 +22,59 @@ export function createNativePolicyClient(env=process.env){
    req.end(payload)
   })
  }
- return {async policy(identity,signal){return (await post('native-policy',identity,signal)).policy},reserve(body,signal){return post('native-reserve',body,signal)},settle(body){return post('native-settle',body)}}
+ const relay=env.AYA_HARNESS_NATIVE_RELAY_ENABLED==='true'
+ const relayClient=relay?{
+  async catalog(signal){
+   const deadline=AbortSignal.timeout(5000)
+   const cancel=signal?AbortSignal.any([signal,deadline]):deadline
+   const res=await openRelay('GET',undefined,cancel)
+   try{
+    if(res.statusCode!==200)throw Error('AYA_NATIVE_CATALOG_UNAVAILABLE')
+    const chunks=[];let bytes=0
+    for await(const chunk of res){bytes+=chunk.length;if(bytes>65536)throw Error('AYA_NATIVE_CATALOG_INVALID');chunks.push(chunk)}
+    const v=JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if(v.ok!==true||!Array.isArray(v.models))throw Error('AYA_NATIVE_CATALOG_INVALID')
+    return v.models.filter(m=>m?.provider==='sensenova'&&['sensenova-6.8-flash-lite','sensenova-6.8-flash'].includes(m.id)&&typeof m.name==='string'&&m.name.length>0&&m.name.length<=100&&Number.isSafeInteger(m.context?.contextWindow)&&m.context.contextWindow>0&&Number.isSafeInteger(m.defaultMaxTokens)&&m.defaultMaxTokens>0&&m.defaultMaxTokens<=1024).map(m=>({provider:m.provider,id:m.id,name:m.name,context:{contextWindow:m.context.contextWindow},defaultMaxTokens:m.defaultMaxTokens,inputModalities:['text'],...(m.systemPromptUpdate==='in-history'?{systemPromptUpdate:'in-history'}:{})}))
+   }finally{res.destroy()}
+  },
+  async *stream(attempt,reservationId,options){
+   const ctl=new AbortController()
+   const signal=AbortSignal.any([ctl.signal,AbortSignal.timeout(100_000),...(options.signal?[options.signal]:[])])
+   const body=JSON.stringify(relayPayload(attempt,reservationId,options))
+   let res
+   try{
+    res=await openRelay('POST',body,signal)
+    if(res.statusCode!==200||!String(res.headers['content-type']??'').startsWith('application/x-ndjson'))throw Error('AYA_NATIVE_RELAY_DENIED')
+    let pending='',bytes=0,finish
+    const decoder=new TextDecoder('utf-8',{fatal:true})
+    for await(const chunk of res){
+     signal.throwIfAborted()
+     bytes+=chunk.length
+     if(bytes>4_000_000)throw Error('AYA_NATIVE_RELAY_PROTOCOL')
+     pending+=decoder.decode(chunk,{stream:true})
+     let i
+     while((i=pending.indexOf('\n'))>=0){
+      const line=pending.slice(0,i);pending=pending.slice(i+1)
+      if(!line||finish)throw Error('AYA_NATIVE_RELAY_PROTOCOL')
+      const c=JSON.parse(line)
+      if(!c||!['block-start','text-delta','reasoning-delta','block-end','usage','finish'].includes(c.type))throw Error('AYA_NATIVE_RELAY_PROTOCOL')
+      if(c.type==='finish')finish=c
+      else yield c
+     }
+    }
+    pending+=decoder.decode()
+    if(pending||!finish)throw Error('AYA_NATIVE_RELAY_PROTOCOL')
+    yield finish
+   }finally{ctl.abort();res?.destroy()}
+  }
+ }:undefined
+ function openRelay(method,body,signal){
+  return new Promise((resolve,reject)=>{
+   const req=request(base+'/api/ai-builder/v5/harness/native-stream',{method,agent:false,signal,headers:{Host:'ayasofia.shop','Content-Type':'application/json','X-AYA-Native-Runtime-Key':key,...(body===undefined?{}:{'Content-Length':Buffer.byteLength(body)})}},resolve)
+   req.on('error',reject);req.end(body)
+  })
+ }
+ return {async policy(identity,signal){return (await post('native-policy',identity,signal)).policy},reserve(body,signal){return post('native-reserve',body,signal)},settle(body){return post('native-settle',body)},relay:relayClient}
 }
 
 /** Bound text-only provider attempts at the final LLM seam. A reservation is
@@ -49,10 +101,45 @@ export function describePublicAttempt(options,identity){
  return {kind:identity.kind,id:identity.id,model,inputTokens,maxOutputTokens:options.maxTokens,clientIp}
 }
 
+/** Reconstruct the relay's narrow wire body; never forward session metadata, tools,
+ * credential references, provider endpoints, or arbitrary options. */
+export function relayPayload(attempt,reservationId,options){
+ if(typeof reservationId!=='string'||!/^[a-f0-9]{64}$/.test(reservationId))throw Error('AYA_NATIVE_RESERVATION_DENIED')
+ if(attempt.model!=='harness:'+options.provider+'/'+options.model||attempt.maxOutputTokens!==options.maxTokens||options.maxTokens>1024)throw Error('AYA_NATIVE_RELAY_DENIED')
+ return {kind:attempt.kind,id:attempt.id,reservationId,provider:options.provider,model:options.model,maxTokens:options.maxTokens,
+  ...(options.system===undefined?{}:{system:options.system}),
+  messages:options.messages.map(m=>({role:m.role,content:typeof m.content==='string'?[{type:'text',text:m.content}]:m.content.map(b=>({type:b.type,text:b.text}))}))}
+}
+
+/** Register only the approved provider route. Native model preparation uses
+ * trusted relay metadata; actual dispatch MUST pass through quota middleware. */
+export function registerPublicRelayAdapter(ctx,relay){
+ const adapter={
+  providerInfo(provider){return {id:provider,name:'SenseNova'}},
+  providerRetryPolicy(){return undefined},
+  imageRequestPricing(){return undefined},
+  imageRequestTarget(){throw Error('AYA_NATIVE_TEXT_ONLY')},
+  async listModels(provider){return (await relay.catalog()).filter(m=>m.provider===provider)},
+  async resolveModel(provider,model,signal){
+   const info=(await relay.catalog(signal)).find(m=>m.provider===provider&&m.id===model)
+   if(!info)throw Error('AYA_NATIVE_MODEL_DENIED')
+   return info
+  },
+  async prepareCall(provider,model,signal){
+   return {model:await adapter.resolveModel(provider,model,signal),stream:adapter.stream}
+  },
+  async *stream(){throw Error('AYA_NATIVE_RELAY_REQUIRED')}
+ }
+ const dispose=ctx.llm.registerAdapter(['sensenova'],adapter)
+ ctx.effect(()=>dispose,'aya-public: relay provider registration')
+ return adapter
+}
+
 /** Mount only on a dedicated public Host. Never intercept the admin Host. */
 export function installPublicExecution(ctx,resolveIdentity,client){
  if(process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT!=='true')throw Error('AYA_NATIVE_EXECUTION_DISABLED')
  ctx.tools.guard(()=> 'AYA_NATIVE_TEXT_ONLY')
+ if(client.relay)registerPublicRelayAdapter(ctx,client.relay)
  const active=new Map()
  ctx.on('llm/stream',async function* (options,next){
   const identity=resolveIdentity(options.sessionId)
@@ -69,6 +156,12 @@ export function installPublicExecution(ctx,resolveIdentity,client){
    options.signal?.throwIfAborted()
    let actual,ambiguous=false,finished=false
    const reservationId=result.reservationId
+   // The trusted relay claims the ticket and settles measured usage itself.
+   // There is no fallback to a directly configured provider in this mode.
+   if(client.relay){
+    yield* client.relay.stream(attempt,reservationId,options)
+    return
+   }
    for await(const chunk of next()){
     if(chunk.type==='usage'){
      const total=chunk.usage?.totalTokens
