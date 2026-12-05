@@ -60,7 +60,7 @@ jobs:
           const quota=new Map(),reservations=new Map(),settlements=[]
           const modelId='sensenova-6.8-flash-lite',routeId='harness:sensenova/'+modelId
           const model={provider:'sensenova',id:modelId,name:'Synthetic relay QA',inputModalities:['text'],defaultMaxTokens:128,context:{contextWindow:32768},systemPromptUpdate:'in-history'}
-          let longStarted=false,longTurns=0
+          let longStarted=false,longTurns=0,relayDispatches=0,relayRejected=0
           const policyServer=createServer(async(req,res)=>{
             const respond=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(body))}
             try{
@@ -86,13 +86,14 @@ jobs:
                 const history=JSON.stringify(value.messages)
                 if(!history.includes('AYA-QA-GLOBAL')||!history.includes('synthetic turn'))return respond(400,{ok:false})
                 const tokens=1024+value.messages.flatMap(m=>m.content).reduce((n,b)=>n+Buffer.byteLength(b.text,'utf8')+64,0)+(value.system===undefined?0:Buffer.byteLength(value.system,'utf8')+64)
-                if(tokens!==reservation.inputTokens)return respond(400,{ok:false})
+                if(tokens!==reservation.inputTokens){relayRejected++;return respond(400,{ok:false})}
+                relayDispatches++
                 reservations.delete(value.reservationId)
                 const text=history.includes('AYA-QA-PLAN-UPDATED')?'QA-UPDATED-REPLY':'QA-NATIVE-REPLY'
                 res.writeHead(200,{'Content-Type':'application/x-ndjson'})
                 const send=c=>res.write(JSON.stringify(c)+'\n')
                 send({type:'block-start',index:0,blockType:'text'})
-                if(value.messages.filter(m=>m.role==='user').at(-1)?.content.some(b=>b.type==='text'&&b.text==='long synthetic turn')){
+                if(reservation.id==='a'.repeat(48)&&quota.get(reservation.id)===1&&history.includes('long synthetic turn')){
                   longStarted=true
                   longTurns++
                   await sleep(33_000)
@@ -181,7 +182,7 @@ jobs:
             async function reply(sessionId,marker){
               for(let n=0;n<50;n++){
                 const page=await ok('session/page',guestA(),{request:{address:{kind:'session',sessionId},maxMessages:20}})
-                if(JSON.stringify(page).includes(marker))return
+                if(page.records?.some(r=>r.event?.type==='assistant/message'&&!r.event.data?.interrupted&&r.event.data?.message?.content?.some(b=>b.type==='text'&&b.text.includes(marker))&&r.event.data?.usage?.totalTokens===50))return
                 await sleep(200)
               }
               throw Error('Native response not found: '+marker)
@@ -197,7 +198,7 @@ jobs:
             assert.equal((await renew(guestB(),leaseNonce)).status,409)
             await ok('session/prompt',guestA(),prompt(sa.sessionId,'long synthetic turn'))
             for(let i=0;i<30&&!longStarted;i++)await sleep(200)
-            assert.ok(longStarted)
+            assert.ok(longStarted,'long provider request did not start; relay dispatches='+relayDispatches+'; accounting rejections='+relayRejected)
             // No session/page polling that could mask a broken lease. Renew
             // through the exact browser heartbeat endpoint for >30 seconds.
             for(let i=0;i<5;i++){await sleep(7000);assert.equal((await renew(guestA(),leaseNonce)).status,204)}
@@ -209,6 +210,8 @@ jobs:
             assert.equal(quota.get('a'.repeat(48)),2)
             assert.equal(quota.has('b'.repeat(48)),false)
             assert.equal(longTurns,1)
+            assert.equal(relayDispatches,2)
+            assert.equal(relayRejected,0)
             assert.equal(settlements.length,2)
             assert.ok(settlements.every(x=>x.actual===50))
             assert.equal((await rpc('session/prompt',guestA(),prompt(sa.sessionId,'must be denied'))).ok,false)
