@@ -59,3 +59,24 @@ test('cancel after creation can retry without duplicate workspace',async t=>{
  assert.equal(f.rows.length,1)
  const result=await provisionProjectWorkspace(f.input);assert.equal(result.workspaceId,f.rows[0].id)
 })
+
+
+// The native agent's own creation lock does not cover attachment/DB publication.
+test('V27.2 full owner transaction queues re-checks, isolates other owners and drains after failure',async()=>{
+ const {createPowerSessionQueue}=await import('./public-project-coordinator.mjs')
+ const run=createPowerSessionQueue({maxPending:2})
+ const order=[]
+ let release
+ const gate=new Promise(resolve=>{release=resolve})
+ const one=run('a',async()=>{order.push('a:start');await gate;order.push('a:commit');throw Error('synthetic rollback')})
+ const observed=assert.rejects(one,/synthetic rollback/)
+ const two=run('a',async()=>{order.push('a:retry');return 'retry'})
+ await assert.rejects(run('a',()=>{throw Error('must not run')}),/AYA_POWER_SESSION_BUSY/)
+ assert.equal(await run('b',async()=>{order.push('b:independent');return 'b'}),'b')
+ assert.deepEqual(order,['a:start','b:independent'])
+ release()
+ await observed
+ assert.equal(await two,'retry')
+ assert.deepEqual(order,['a:start','b:independent','a:commit','a:retry'])
+ assert.equal(await run('a',()=> 'new'),'new')
+})

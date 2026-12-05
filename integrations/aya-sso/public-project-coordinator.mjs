@@ -26,6 +26,25 @@ export function defaultPowerSessionId(project){
  return hex.slice(0,8)+'-'+hex.slice(8,12)+'-4'+hex.slice(13,16)+'-8'+hex.slice(17,20)+'-'+hex.slice(20)
 }
 
+// Serialize the whole native create + durable registration + snapshot refresh,
+// not merely native agent creation. Never share an authorization result with
+// a queued request: its own operation rechecks the current peer and policy.
+export function createPowerSessionQueue({maxPending=8}={}){
+ const queues=new Map()
+ return async function run(ownerKey,operation){
+  let entry=queues.get(ownerKey)
+  if(!entry){entry={pending:0,tail:Promise.resolve()};queues.set(ownerKey,entry)}
+  if(entry.pending>=maxPending)throw Error('AYA_POWER_SESSION_BUSY')
+  entry.pending++
+  const task=entry.tail.then(operation)
+  entry.tail=task.then(()=>undefined,()=>undefined)
+  try{return await task}finally{
+   entry.pending--
+   if(entry.pending===0&&queues.get(ownerKey)===entry)queues.delete(ownerKey)
+  }
+ }
+}
+
 export function createPowerProvisionCoordinator({root,registry,env=process.env}){
  const key=env.AYA_HARNESS_POWER_PROVISION_KEY,base=env.AYA_HARNESS_NATIVE_POLICY_URL
  if(env.AYA_HARNESS_POWER_PROVISION_PILOT!=='true'||env.AYA_HARNESS_POWER_READ_PILOT!=='true'||env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT==='true'||base!=='http://aya-native-policy-internal:3100'||! /^[a-f0-9]{64}$/.test(key??'')||key===env.AYA_HARNESS_NATIVE_RUNTIME_KEY||key===env.AYA_HARNESS_SSO_GATE_SECRET||typeof root!=='string'||!isAbsolute(root)||!registry)throw Error('AYA_POWER_PROVISION_CONFIG')

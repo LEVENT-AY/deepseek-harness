@@ -6,7 +6,7 @@ import { publicWorkspaceBindings, ensurePublicWorkspace, publicWorkspacePath } f
 import { createNativePolicyClient, installPublicExecution } from './public-execution.mjs'
 import { installPublicSessionHooks, publicPromptSections } from './public-session-policy.mjs'
 import { projectRemoteBindings } from './public-project-remote.mjs'
-import { createPowerProvisionCoordinator, defaultPowerRequestId, defaultPowerSessionId } from './public-project-coordinator.mjs'
+import { createPowerProvisionCoordinator, defaultPowerRequestId, defaultPowerSessionId, createPowerSessionQueue } from './public-project-coordinator.mjs'
 
 export const name = 'aya-public-admission'
 export const inject = ['connection','connection.authentication','remoteAccess','workspaceRegistry',...(process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT==='true'?['llm','tools','systemPrompt']:[])]
@@ -114,12 +114,15 @@ export function apply(ctx) {
     return workspace
   })
   if(sessionProvision){
+    const queue=createPowerSessionQueue()
     const denied=()=>Error('AYA_POWER_SESSION_DENIED')
     ctx.on('aya-public/session-provision',async(principal,request,create,next)=>{
       if(principal.kind!=='aya-user')return next()
       const entry=peers.get(idOf(principal))
       const live=()=>entry&&peers.get(idOf(principal))===entry&&entry.peer.principal===principal&&!entry.peer.signal.aborted&&entry.claim.expiresAt>Math.floor(Date.now()/1000)&&entry.assertion
       if(!live()||!request||request.cwd!==undefined||typeof request.workspaceId!=='string'||request.agentPreset!==undefined&&request.agentPreset!=='aya-public-text')throw denied()
+      return queue(idOf(principal),async()=>{
+      if(!live())throw denied()
       // Fresh authoritative ownership; never trust the browser's project or path.
       await entry.projectPending
       await refreshProject(entry,true)
@@ -152,6 +155,7 @@ export function apply(ctx) {
       const current=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
       if(!projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces:current}).some(g=>g.resource.kind==='session'&&g.resource.id===created.sessionId))throw denied()
       return created
+      })
     })
   }
   if(execution){
