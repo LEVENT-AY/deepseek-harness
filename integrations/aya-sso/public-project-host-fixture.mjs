@@ -1,10 +1,12 @@
 // Synthetic fixture only. Never packaged in the production profile.
-import {mkdir,writeFile} from 'node:fs/promises'
+import {mkdir,writeFile,rename} from 'node:fs/promises'
 import {join} from 'node:path'
 import {projectStorageKey} from './public-project-policy.mjs'
 export const name='aya-power-host-test-fixture'
 export const inject=['workspaceRegistry','sessionController']
 export async function apply(ctx){
+ console.error('NATIVE_FIXTURE_START')
+ try{
  const root=process.env.AYA_HARNESS_PUBLIC_WORKSPACE_ROOT
  const projects=[],sessions=[]
  for(const [id,ownerId,label] of [
@@ -20,5 +22,9 @@ export async function apply(ctx){
   sessions.push({id:created.sessionId,projectId:id,workspaceId:workspace.id,state:'active'})
   if(!workspace.sessionIds.includes(created.sessionId))throw Error('FIXTURE_SESSION_NOT_ATTACHED')
  }
- await writeFile(process.env.POWER_FIXTURE_FILE,JSON.stringify({projects,sessions}),{mode:0o600})
+ const dest=process.env.POWER_FIXTURE_FILE
+ await writeFile(dest+'.tmp',JSON.stringify({projects,sessions}),{mode:0o600})
+ await rename(dest+'.tmp',dest)
+ console.error('NATIVE_FIXTURE_COMMITTED')
+ }catch(e){console.error('NATIVE_FIXTURE_ERROR',e?.stack||String(e));throw e}
 }
