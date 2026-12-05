@@ -1,0 +1,31 @@
+// Read-only native RemoteAccess bindings from an authoritative project snapshot.
+// This is an integration candidate, not registered on the existing public Host.
+import {admitProjectAction,projectStorageKey} from './public-project-policy.mjs'
+import {join,isAbsolute,resolve} from 'node:path'
+const globalRole=Object.freeze({name:'aya-project-global-read',resource:'global',actions:Object.freeze(['workspace/follow','session/list','session/control'])})
+const workspaceRole=Object.freeze({name:'aya-project-workspace-read',resource:'workspace',actions:Object.freeze(['workspace/follow'])})
+const sessionRole=Object.freeze({name:'aya-project-session-read',resource:'session',actions:Object.freeze(['workspace/follow','session/list','session/control','session/events','session/page','session/follow','session/projections','session/observeProjections','session/observeEvent','session/state','session/observeState'])})
+// A synchronous snapshot is accepted only for the current verified peer and
+// its short lease. Revocation must invalidate the source and RemoteAccess.
+export function projectRemoteBindings({root,principal,snapshot,workspaces,now=Math.floor(Date.now()/1000)}){
+ if(typeof root!=='string'||!isAbsolute(root)||!principal||!snapshot||
+ !Number.isSafeInteger(snapshot.validUntil)||snapshot.validUntil<=now||
+ snapshot.ownerKind!==principal.identityKind||snapshot.ownerId!==principal.subject||snapshot.plan!==principal.plan||
+ !Array.isArray(snapshot.projects)||!Array.isArray(snapshot.sessions)||!Array.isArray(snapshot.artifacts)||!Array.isArray(workspaces))return []
+ const bindings=[]
+ for(const project of snapshot.projects){
+  const scope=admitProjectAction({...snapshot,principal,request:{action:'project/read',projectId:project?.id},now})
+  if(!scope)continue
+  const expected=join(resolve(root),projectStorageKey(project.ownerKind,project.ownerId,project.id))
+  const matches=workspaces.filter(w=>w?.id===scope.workspaceId)
+  if(matches.length!==1||matches[0].path!==expected||workspaces.filter(w=>w?.path===expected).length!==1||!Array.isArray(matches[0].sessionIds))continue
+  const w=matches[0]
+  bindings.push({role:workspaceRole,resource:{kind:'workspace',id:w.id}})
+  for(const session of snapshot.sessions){
+   if(session?.projectId!==project.id||!w.sessionIds.includes(session.id)||workspaces.filter(v=>Array.isArray(v?.sessionIds)&&v.sessionIds.includes(session.id)).length!==1)continue
+   const sessionScope=admitProjectAction({...snapshot,principal,request:{action:'session/read',projectId:project.id,sessionId:session.id},now})
+   if(sessionScope)bindings.push({role:sessionRole,resource:{kind:'session',id:session.id}})
+  }
+ }
+ return bindings.length?[{role:globalRole,resource:{kind:'global'}},...bindings]:[]
+}
