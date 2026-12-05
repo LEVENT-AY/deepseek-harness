@@ -57,6 +57,8 @@ jobs:
           const port = 18987
           const env = {...process.env,DSH_HOME:join(temp,'home'),AYA_HARNESS_PUBLIC_READ_PILOT:'true',AYA_HARNESS_PUBLIC_EXECUTION_PILOT:'true',AYA_HARNESS_PUBLIC_WORKSPACE_ROOT:root,AYA_HARNESS_SSO_PUBLIC_KEY_B64:publicKey.export({type:'spki',format:'der'}).toString('base64'),AYA_HARNESS_NATIVE_RUNTIME_KEY:randomBytes(32).toString('hex'),AYA_HARNESS_NATIVE_POLICY_URL:'http://aya-native-policy-internal:3100',AYA_HARNESS_NATIVE_RELAY_ENABLED:'true'}
           let policyPrompt='AYA-QA-PLAN-INITIAL'
+          let alternate=false
+          const extra={provider:'qa-extra',id:'vendor/alternate',name:'Synthetic alternate',inputModalities:['text'],defaultMaxTokens:128,context:{contextWindow:32768}}
           const quota=new Map(),reservations=new Map(),settlements=[]
           const modelId='sensenova-6.8-flash-lite',routeId='harness:sensenova/'+modelId
           const model={provider:'sensenova',id:modelId,name:'Synthetic relay QA',inputModalities:['text'],defaultMaxTokens:128,context:{contextWindow:32768},systemPromptUpdate:'in-history'}
@@ -66,16 +68,17 @@ jobs:
             try{
               if(req.headers['x-aya-native-runtime-key']!==env.AYA_HARNESS_NATIVE_RUNTIME_KEY)return respond(403,{ok:false})
               const route=req.url.split('/').at(-1)
-              if(req.method==='GET'&&route==='native-stream')return respond(200,{ok:true,models:[model]})
+              if(req.method==='GET'&&route==='native-stream')return respond(200,{ok:true,models:alternate?[model,extra]:[model]})
               if(req.method!=='POST')return respond(405,{ok:false})
               let body='';for await(const chunk of req){body+=chunk;if(body.length>4096)return respond(413,{ok:false})}
               const value=JSON.parse(body)
               const remaining=()=>Math.max(0,2-(quota.get(value.id)??0))
-              if(route==='native-policy')return respond(200,{ok:true,policy:{models:[routeId],defaultModel:routeId,modelLabels:{[routeId]:'AYA QA'},globalSystemPrompt:'AYA-QA-GLOBAL',planSystemPrompt:policyPrompt,maxOutputTokens:128,maxConcurrentTurns:1,remaining:remaining()}})
+              if(route==='native-policy')return respond(200,{ok:true,policy:{models:alternate?[routeId,'harness:qa-extra/vendor/alternate']:[routeId],defaultModel:routeId,modelLabels:{[routeId]:'AYA QA'},globalSystemPrompt:'AYA-QA-GLOBAL',planSystemPrompt:policyPrompt,maxOutputTokens:128,maxConcurrentTurns:1,remaining:remaining()}})
               if(route==='native-reserve'){
                 if(remaining()<=0||value.model!==routeId||value.maxOutputTokens!==128)return respond(429,{ok:false})
+                if(!/^[a-f0-9]{64}$/.test(value.attemptId??'')||reservations.has(value.attemptId))return respond(409,{ok:false})
                 quota.set(value.id,(quota.get(value.id)??0)+1)
-                const reservationId=randomBytes(32).toString('hex'),reserved=value.inputTokens+value.maxOutputTokens
+                const reservationId=value.attemptId,reserved=value.inputTokens+value.maxOutputTokens
                 reservations.set(reservationId,{reserved,id:value.id,inputTokens:value.inputTokens,maxOutputTokens:value.maxOutputTokens,kind:value.kind,model:value.model})
                 return respond(200,{ok:true,reserved,reservationId,remaining:remaining()})
               }
@@ -171,6 +174,13 @@ jobs:
             const catalog=await ok('session/modelCatalog',guestA())
             assert.deepEqual(catalog.groups.map(g=>g.id),['sensenova'])
             assert.equal(catalog.groups[0].models[0].name,'AYA QA')
+            alternate=true
+            const expanded=await ok('session/modelCatalog',guestA())
+            assert.ok(expanded.groups.some(g=>g.id==='qa-extra'&&g.models.some(m=>m.id==='vendor/alternate')))
+            alternate=false
+            const reduced=await ok('session/modelCatalog',guestA())
+            assert.deepEqual(reduced.groups.map(g=>g.id),['sensenova'])
+            console.log('NATIVE_HOST_DYNAMIC_REGISTRY=PASS')
             const sa=await ok('session/create',guestA(),{request:{workspaceId:wa.value.workspace.workspaceId}})
             const sb=await ok('session/create',guestB(),{request:{workspaceId:wb.value.workspace.workspaceId}})
             assert.notEqual(sa.sessionId,sb.sessionId)

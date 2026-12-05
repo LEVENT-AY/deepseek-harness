@@ -1,34 +1,38 @@
 name: AYA native deployment image
-# Package an explicitly accepted source revision, not an old hard-coded checkout.
-# The verified base is already present on Huawei. Ship only its integration layer.
+# Core changes require freshly packed source. Never overlay a different core.
 on:
   workflow_dispatch:
     inputs:
       source_sha:
-        description: 'Full tested Harness source commit SHA'
+        description: Full tested Harness source commit
         required: true
         type: string
       qa_run:
-        description: 'Successful AYA native Host build and smoke run ID for that exact SHA'
+        description: Successful native Host QA run ID
+        required: true
+        type: string
+      dsh_pack_run:
+        description: Successful Release (dsh) pack run ID for exact source
+        required: true
+        type: string
+      vendor_pack_run:
+        description: Successful Release (vendor) pack run ID for exact source
         required: true
         type: string
 permissions:
   contents: read
   actions: read
+  packages: write
 jobs:
   package:
-    if: github.ref == 'refs/heads/aya-native-public-pilot-20261204'
+    if: github.ref == 'refs/heads/aya-native-public-pilot-20261204' && github.event.repository.private
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
       QA_RUN: ${{ inputs.qa_run }}
-      BASE_SHA: da466184277b1c66f4f356a575af3f9d6c7e9134
-      # Classic builder config digest from the original successful build.
-      BASE_CONFIG_ID: sha256:39604dce7f6f8b7cebef5aaa3c46d7b4be292a1f78ed4448c9ff87eb6ee005f3
-      # Docker 29 containerd manifest digest verified directly on Huawei.
-      BASE_IMAGE_ID: sha256:bb4e1f8ea890f4f97d910dc4a08fe28260666a52b4e81b7c129488fba48b5d40
-      BASE_ARCHIVE_SHA: 84bd0ed6a28c2f5514e40620bff55c9cfe8f7c59fcc71e813c3d939629809e9e
+      DSH_RUN: ${{ inputs.dsh_pack_run }}
+      VENDOR_RUN: ${{ inputs.vendor_pack_run }}
       DSH_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v4
@@ -36,66 +40,43 @@ jobs:
           ref: ${{ inputs.source_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Require successful actual Host QA and unchanged packaged core
+      - name: Verify exact successful source and artifact provenance
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$QA_RUN" =~ ^[0-9]+$ ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          git merge-base --is-ancestor "$BASE_SHA" "$SOURCE_SHA"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN" | jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .conclusion == "success" and .head_branch == "aya-native-public-pilot-20261204" and .path == ".github/workflows/aya-native-host-qa.yml"' >/dev/null
-          while IFS= read -r changed; do
-            case "$changed" in
-              integrations/aya-sso/*|.github/workflows/aya-native-*.yml) ;;
-              *) echo "Core changed; overlay is not eligible: $changed"; exit 1 ;;
-            esac
-          done < <(git diff --name-only "$BASE_SHA" "$SOURCE_SHA")
+          test "$SOURCE_SHA" = "$GITHUB_SHA"
+          check_run() {
+            [[ "$1" =~ ^[0-9]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" | jq -e --arg sha "$SOURCE_SHA" --arg path "$2" '.head_sha == $sha and .conclusion == "success" and .head_branch == "aya-native-public-pilot-20261204" and .path == $path' >/dev/null
+          }
+          check_run "$QA_RUN" .github/workflows/aya-native-host-qa.yml
+          check_run "$DSH_RUN" .github/workflows/release.yml
+          check_run "$VENDOR_RUN" .github/workflows/release-vendor.yml
           echo SOURCE_AND_QA=PASS
       - uses: actions/download-artifact@v4
         with:
-          name: aya-native-harness-image
-          run-id: '47437450293'
+          name: dsh-npm-tarballs
+          run-id: ${{ inputs.dsh_pack_run }}
           github-token: ${{ github.token }}
-          path: /tmp/aya-verified-base
-      - name: Verify and load immutable known base
-        run: |
-          set -euo pipefail
-          cd /tmp/aya-verified-base
-          printf '%s  image.tar.gz\n' "$BASE_ARCHIVE_SHA" | sha256sum -c -
-          sha256sum -c SHA256SUMS
-          test "$(cat source-sha)" = "$BASE_SHA"
-          test "$(cat image-id)" = "$BASE_CONFIG_ID" || { echo BASE_ARCHIVE_CONFIG_ID_MISMATCH; exit 1; }
-          docker load -i image.tar.gz
-          loaded="$(docker image inspect "aya-native-harness:$BASE_SHA" --format '{{.Id}}')"
-          [[ "$loaded" == "$BASE_CONFIG_ID" || "$loaded" == "$BASE_IMAGE_ID" ]] || { echo BASE_LOADED_ID_MISMATCH; exit 1; }
-          docker image inspect "aya-native-harness:$BASE_SHA" | jq -e --arg rev "$BASE_SHA" '.[0].Config.Labels["org.opencontainers.image.revision"] == $rev and .[0].RootFS.Layers == ["sha256:606229031e76a82c486df00d2565c45a89bb848a4df0fb315d9c4c47b3682530","sha256:544f881af7a2a9f25338bb275a0f3b7e09b06ea587fb113aba521928e43121bb","sha256:59d0eb3a6df14e587188c0faaca8de211c50f837925550067e43fbe2ea044ba1","sha256:9e31f09af6d6091655a6a92970818690f5c6b3c5e47b0b483aae53f205b9d1a4","sha256:79bcef9c2df5526dc963107a5878aa25ea492e88ae626c8c2e615b394bb3a469","sha256:b22d3ff3682e2042e221502573e0a884aca149b7b6c06cac5b8d756f1d74e3d0","sha256:aad1819e41e80da8f19b56707c3bb8b28b134908f1ae2c6dff685ef116387fdb","sha256:d33b283a473980a5c2514b554bc00344c80b57c0fa9756058db0a78a6c503a33","sha256:3f5d456b96a19cfb002ec2ca48890592ac2c92c7dd278e21999630c9dbb11062","sha256:f156149c3d1a7ab05c2930d0d106d79e6900ea210aa0a32f2a7a08bda8dc90c0","sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef","sha256:9f2aee1b22519f42e716991d237328359d080bd02fec28be4d412e896c4c181e"]' >/dev/null
-          echo BASE_ARCHIVE_AND_HUAWEI_ROOTFS=PASS
-      - name: Assemble the small reproducible release overlay
-        run: |
-          set -euo pipefail
-          context=/tmp/aya-native-overlay
-          mkdir -p "$context/integrations"
-          cp integrations/aya-sso/public-{admission,assertion,execution,session-policy,workspace-policy}.mjs "$context/integrations/"
-          cp integrations/aya-sso/public-profile.patch.yml "$context/integrations/"
-          cat > "$context/Dockerfile" <<'DOCKER'
-          ARG BASE_IMAGE
-          FROM ${BASE_IMAGE}
-          COPY integrations/ /opt/aya-sso/
-          DOCKER
-          printf '%s\n' "$SOURCE_SHA" > "$context/source-sha"
-          printf '%s\n' "$BASE_SHA" > "$context/base-source-sha"
-          printf '%s\n' "$BASE_IMAGE_ID" > "$context/base-image-id"
-          printf '%s\n' "$QA_RUN" > "$context/qa-run"
-          docker build --pull=false --network none --build-arg "BASE_IMAGE=aya-native-harness:$BASE_SHA" --label "org.opencontainers.image.revision=$SOURCE_SHA" --label "shop.ayasofia.base-revision=$BASE_SHA" --tag "aya-native-harness:$SOURCE_SHA" "$context"
-          docker run --rm --network none "aya-native-harness:$SOURCE_SHA" --version
-      - name: Smoke exact overlay in restricted relay mode
+          path: /tmp/aya-native-image/packs/dsh
+      - uses: actions/download-artifact@v4
+        with:
+          name: vendor-npm-tarballs
+          run-id: ${{ inputs.vendor_pack_run }}
+          github-token: ${{ github.token }}
+          path: /tmp/aya-native-image/packs/vendor
+      - name: Assemble full native image
+        run: bash integrations/aya-sso/package-native-image.sh
+      - name: Smoke exact packaged image
         run: |
           set -euo pipefail
           key="$(node --input-type=module -e "import {generateKeyPairSync} from 'node:crypto';console.log(generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'der'}).toString('base64'))")"
           runtime_key="$(openssl rand -hex 32)"
           docker run -d --name aya-native-image-qa --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 2g -p 127.0.0.1:18987:3080 -e AYA_HARNESS_PUBLIC_READ_PILOT=true -e AYA_HARNESS_PUBLIC_EXECUTION_PILOT=true -e AYA_HARNESS_NATIVE_RELAY_ENABLED=true -e AYA_HARNESS_SSO_PUBLIC_KEY_B64="$key" -e AYA_HARNESS_NATIVE_RUNTIME_KEY="$runtime_key" -e AYA_HARNESS_NATIVE_POLICY_URL=http://aya-native-policy-internal:3100 "aya-native-harness:$SOURCE_SHA"
-          trap 'docker logs --tail 60 aya-native-image-qa; docker rm -f aya-native-image-qa >/dev/null' EXIT
+          trap 'docker rm -f aya-native-image-qa >/dev/null' EXIT
           ready=false
           for i in $(seq 1 45); do
             status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:18987/ || true)"
@@ -105,15 +86,32 @@ jobs:
           done
           test "$ready" = true
           echo PACKAGED_NATIVE_RELAY_AUTH_REQUIRED=PASS
-      - name: Seal small overlay bundle with checksums
+      - name: Publish verified image and immutable provenance
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
         run: |
           set -euo pipefail
-          cd /tmp/aya-native-overlay
-          sha256sum Dockerfile source-sha base-source-sha base-image-id qa-run integrations/* > SHA256SUMS
-          du -sh .
+          image=ghcr.io/levent-ay/deepseek-harness-aya-native
+          tag="$image:$SOURCE_SHA"
+          mkdir -p /tmp/aya-native-provenance
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          docker tag "aya-native-harness:$SOURCE_SHA" "$tag"
+          docker push "$tag"
+          ref="$(docker image inspect "$tag" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -E "^$image@sha256:[0-9a-f]{64}$" | head -n 1)"
+          test -n "$ref"
+          docker image inspect "$tag" --format '{{.Id}}' > /tmp/aya-native-provenance/image-id
+          printf '%s\n' "$SOURCE_SHA" > /tmp/aya-native-provenance/source-sha
+          printf '%s\n' "$QA_RUN" > /tmp/aya-native-provenance/qa-run
+          printf '%s\n' "$DSH_RUN" > /tmp/aya-native-provenance/dsh-pack-run
+          printf '%s\n' "$VENDOR_RUN" > /tmp/aya-native-provenance/vendor-pack-run
+          printf '%s\n' "$ref" > /tmp/aya-native-provenance/image-ref
+          (cd /tmp/aya-native-provenance && sha256sum image-id source-sha qa-run dsh-pack-run vendor-pack-run image-ref > SHA256SUMS && sha256sum -c SHA256SUMS)
+          printf 'Verified native candidate: `%s`\n' "$ref" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: aya-native-harness-overlay
-          path: /tmp/aya-native-overlay/
+          name: aya-native-harness-provenance
+          path: /tmp/aya-native-provenance/
           if-no-files-found: error
           retention-days: 14
