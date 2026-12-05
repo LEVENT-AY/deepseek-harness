@@ -1,3 +1,4 @@
+import { ar as ayaAr, tr as ayaTr } from './aya-locales.ts'
 import { IconEditOutlineRegular, IconTrashOutlineRegular, IconPinFillRegular, IconPinOutlineRegular, IconUnarchiveOutlineRegular, IconArchiveOutlineRegular, IconBranchOutlineRegular, IconCopyOutlineRegular, IconMailReadOutlineRegular, IconMailUnreadOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { SessionMenu } from './session-actions/SessionMenu.tsx'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
@@ -176,6 +177,8 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     },
   })
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-workspace: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, 'ar', ayaAr), 'AYA Arabic dictionary')
+  ctx.effect(() => ctx.locale.register(NS, 'tr', ayaTr), 'AYA Turkish dictionary')
   const shortcutControls = createWorkspaceShortcutControls()
 
   const searchSessions: WorkspaceBrowserInjected['searchSessions'] = async (query, signal) => {

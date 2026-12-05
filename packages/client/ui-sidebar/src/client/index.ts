@@ -1,3 +1,4 @@
+import { ar as ayaAr, tr as ayaTr } from './aya-locales.ts'
 /** Registers the sidebar shell and global panel navigation. */
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
@@ -53,6 +54,8 @@ export const inject = ['slots', 'layout', 'uiWorkspace', 'locale', 'shortcuts']
 export function apply(ctx: ClientContext): void {
   const workspaceNavigation = ctx.get('uiWorkspace') as unknown as WorkspaceNavigation
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-sidebar: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, 'ar', ayaAr), 'AYA Arabic dictionary')
+  ctx.effect(() => ctx.locale.register(NS, 'tr', ayaTr), 'AYA Turkish dictionary')
   const panels = createSnapshotStore<readonly SidebarPanelMetadata[]>([])
   const syncPanels = (): void => {
     const next = ctx.slots.entriesOfSlot('sidebar.panellist').map(({ options }) => {

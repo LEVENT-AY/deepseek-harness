@@ -1,3 +1,4 @@
+import { ar as ayaAr, tr as ayaTr } from './aya-locales.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 /** Registers the target-neutral Conversation assembly, shell, input, and docks. */
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
@@ -187,6 +188,8 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   })
 
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-conversation: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, 'ar', ayaAr), 'AYA Arabic dictionary')
+  ctx.effect(() => ctx.locale.register(NS, 'tr', ayaTr), 'AYA Turkish dictionary')
   const t = ctx.locale.bind(NS)
   const conversationStore = createConversationStore()
   const submissionPolicy = new ComposerSubmissionPolicy(

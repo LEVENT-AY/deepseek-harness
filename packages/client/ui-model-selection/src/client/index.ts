@@ -1,3 +1,4 @@
+import { ar as ayaAr, tr as ayaTr } from './aya-locales.ts'
 /**
  * Model selection plugin, browser half — TWO entries over ONE per-session
  * directory owned by ModelDirectoryResolver (`ctx.modelDirectories`). The /model popupSelect
@@ -116,6 +117,8 @@ export const inject = ['commandUi', 'locale', 'sessions', 'slots', 'remote', 're
  */
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-model-selection: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, 'ar', ayaAr), 'AYA Arabic dictionary')
+  ctx.effect(() => ctx.locale.register(NS, 'tr', ayaTr), 'AYA Turkish dictionary')
 
   // Non-slot faces (the command description, the popup option builder) read
   // through the bound translate; the seat component reads the standard seat.

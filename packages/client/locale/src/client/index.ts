@@ -1,3 +1,4 @@
+import { ar as ayaAr, tr as ayaTr } from './aya-locales.ts'
 /**
  * Browser-side locale registry. Bound translation functions retain stable
  * identity for injected consumers. The plugin also registers the Language
@@ -594,6 +595,8 @@ export async function apply(ctx: ClientContext): Promise<void> {
     ctx.effect(() => locale.addLanguage({ id: 'tr', label: 'Türkçe', fallback: 'en' }), 'locale: Turkish')
   }
   ctx.effect(() => locale.register(COMMON_NS, { zh, en, ja, es, fr, de, ru, pt }), 'locale: common dictionaries')
+  ctx.effect(() => locale.register(COMMON_NS, 'ar', ayaAr), 'AYA Arabic dictionary')
+  ctx.effect(() => locale.register(COMMON_NS, 'tr', ayaTr), 'AYA Turkish dictionary')
   ctx.effect(() => locale.register(SETTINGS_NS, { zh: settingsZh, en: settingsEn, ja: settingsJa, es: settingsEs, fr: settingsFr, de: settingsDe, ru: settingsRu, pt: settingsPt }), 'locale: settings dictionaries')
   ctx.provide('locale', locale)
   if (bridge !== undefined) {
