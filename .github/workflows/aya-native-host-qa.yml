@@ -49,7 +49,7 @@ jobs:
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict'
           import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
-          import { createServer } from 'node:http'
+          import { createServer, request as httpRequest } from 'node:http'
           import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
           import { tmpdir } from 'node:os'
           import { join, resolve } from 'node:path'
@@ -151,20 +151,97 @@ jobs:
             assert.equal((await request('/',token('account','test-admin','ADMIN'))).status,401)
             assert.equal((await request('/?token=not-an-owner-token')).status,401)
             console.log('NATIVE_HOST_HTTP_ADMISSION=PASS')
-            // Never pre-create this guest's workspace through RPC: exercise real browser startup.
+            // Mimic the actual trusted reverse proxy: sign each HTTP request and
+            // upgrade at the server, not via browser extraHTTPHeaders (which
+            // cannot reliably model WS admission or token renewal).
             const { chromium } = createRequire(resolve('apps/web/package.json'))('playwright')
-            const browser = await chromium.launch({headless:true})
+            const browserGuest='c'.repeat(48)
+            const sockets=new Set(), trace=[]
+            const record=(entry)=>{if(trace.length<200)trace.push(entry)}
+            const prefix='/aya-public-harness'
+            const targetPath=url=>url===prefix?'/':url.startsWith(prefix+'/')?url.slice(prefix.length):undefined
+            const signHeaders=req=>({...req.headers,'x-aya-harness-assertion':token('guest',browserGuest,'GUEST')})
+            const proxy=createServer((req,res)=>{
+              const target=targetPath(req.url)
+              if(!target){res.writeHead(404);res.end();return}
+              const upstream=httpRequest({hostname:'127.0.0.1',port,path:target,method:req.method,headers:signHeaders(req)},r=>{
+                record({http:target.split('?')[0],status:r.statusCode})
+                res.writeHead(r.statusCode,r.headers);r.pipe(res)
+              })
+              upstream.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end()})
+              req.pipe(upstream)
+            })
+            proxy.on('connection',socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket))})
+            proxy.on('upgrade',(req,socket,head)=>{
+              const target=targetPath(req.url)
+              if(!target){socket.destroy();return}
+              const upstream=httpRequest({hostname:'127.0.0.1',port,path:target,method:req.method,headers:signHeaders(req)})
+              upstream.on('upgrade',(r,remote,remoteHead)=>{
+                record({upgrade:target,status:r.statusCode})
+                sockets.add(remote);remote.once('close',()=>sockets.delete(remote))
+                socket.write('HTTP/1.1 101 Switching Protocols\r\n'+r.rawHeaders.reduce((a,v,i)=>a+(i%2?v+'\r\n':v+': '),'')+'\r\n')
+                if(remoteHead.length)socket.write(remoteHead)
+                if(head.length)remote.write(head)
+                socket.pipe(remote).pipe(socket)
+                socket.on('error',()=>remote.destroy());remote.on('error',()=>socket.destroy())
+                socket.once('close',()=>remote.destroy());remote.once('close',()=>socket.destroy())
+              })
+              upstream.on('response',r=>{record({upgrade:target,status:r.statusCode});r.resume();socket.destroy()})
+              upstream.on('error',()=>socket.destroy());upstream.end()
+            })
+            await new Promise((resolve,reject)=>{proxy.once('error',reject);proxy.listen(0,'127.0.0.1',resolve)})
+            let browser
             try {
-              const browserGuest='c'.repeat(48)
-              const context=await browser.newContext({locale:'en-US',extraHTTPHeaders:{'X-AYA-Harness-Assertion':token('guest',browserGuest,'GUEST')}})
+              browser=await chromium.launch({headless:true})
+              const context=await browser.newContext({locale:'en-US'})
               const page=await context.newPage()
-              await page.goto(origin+'/',{waitUntil:'domcontentloaded',timeout:15000})
-              await page.locator('[data-composer-input][contenteditable=true]').waitFor({state:'visible',timeout:20000})
-              assert.equal(await page.getByText('Select Workspace Directory',{exact:true}).count(),0)
-              assert.equal(await page.getByRole('menuitem',{name:'Add workspace…',exact:true}).count(),0)
-              assert.equal(quota.has(browserGuest),false)
-              console.log('NATIVE_HOST_REAL_GUEST_COMPOSER=PASS')
-            } finally { await browser.close() }
+              page.on('pageerror',e=>record({pageError:e.message.slice(0,300)}))
+              page.on('console',m=>{if(['warning','error'].includes(m.type()))record({console:m.text().slice(0,300)})})
+              page.on('websocket',ws=>{
+                const streamIds=new Map()
+                ws.on('framesent',({payload})=>{
+                  try{const f=JSON.parse(String(payload));if(f.type==='open'){streamIds.set(f.streamId,f.endpoint);record({open:f.endpoint})}}catch{}
+                })
+                ws.on('framereceived',({payload})=>{
+                  try{const f=JSON.parse(String(payload));if(f.type==='error'||f.type==='fail'||f.type==='failure')record({stream:streamIds.get(f.streamId),type:f.type,code:f.error?.code??f.failure?.code});if(f.type==='item')record({item:streamIds.get(f.streamId)})}catch{}
+                })
+              })
+              await page.goto('http://127.0.0.1:'+proxy.address().port+prefix+'/',{waitUntil:'domcontentloaded',timeout:15000})
+              const input=page.locator('[data-composer-input][contenteditable="true"]').first()
+              try {
+                await input.waitFor({state:'visible',timeout:20000})
+                assert.equal(await page.getByText('Select Workspace Directory',{exact:true}).count(),0)
+                const chooser=page.getByRole('button',{name:'Choose workspace',exact:true})
+                await chooser.click()
+                assert.equal(await page.getByRole('menuitem',{name:'Add workspace…',exact:true}).count(),0)
+                await page.keyboard.press('Escape')
+                assert.equal(quota.has(browserGuest),false)
+                console.log('NATIVE_HOST_REAL_GUEST_COMPOSER=PASS')
+                // Real browser turn (mock provider), then reload and verify history.
+                await input.fill('browser synthetic turn')
+                await input.press('Enter')
+                await page.getByText('QA-NATIVE-REPLY',{exact:true}).waitFor({timeout:15000})
+                assert.equal(quota.get(browserGuest),1)
+                await page.reload()
+                await page.getByText('QA-NATIVE-REPLY',{exact:true}).waitFor({timeout:15000})
+                assert.equal(quota.get(browserGuest),1)
+                console.log('NATIVE_HOST_REAL_GUEST_TURN_RELOAD=PASS')
+              } catch(error) {
+                console.error('AYA_BROWSER_TRACE='+JSON.stringify(trace))
+                console.error('AYA_BROWSER_DOM='+JSON.stringify(await page.evaluate(()=>({path:location.pathname,inputs:document.querySelectorAll('[data-composer-input]').length,editable:document.querySelectorAll('[contenteditable=true]').length,body:document.body.innerText.slice(0,1200)}))))
+                throw error
+              }
+            } finally {
+              await browser?.close()
+              for(const socket of sockets)socket.destroy()
+              await new Promise(resolve=>proxy.close(resolve))
+            }
+            // The browser has its own synthetic identity and accounting; the
+            // original direct-RPC scenario below keeps its exact counters.
+            quota.delete(browserGuest)
+            settlements.length=0
+            relayDispatches=0
+            relayRejected=0
             async function rpc(method, assertion, args={}){
               const rpcId=randomBytes(12).toString('hex')
               const res=await fetch(origin+'/api/'+method,{method:'POST',signal:AbortSignal.timeout(8000),headers:{'Content-Type':'application/json','X-AYA-Harness-Assertion':assertion},body:JSON.stringify({type:'client-request',rpcId,method,payload:{args}})})
