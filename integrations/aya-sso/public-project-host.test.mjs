@@ -52,8 +52,12 @@ async function until(fn,label,timeout=10000){const end=Date.now()+timeout;while(
 const baseline=(w,id)=>w.messages.find(m=>m.streamId===id&&m.type==='item'&&m.value?.type==='baseline')
 try{
  await until(async()=>{if(child.exitCode!==null)throw Error('HOST_EXITED');try{const r=await http(undefined);await r.text();return r.status===401}catch{return false}},'HOST_NOT_READY',25000)
- const data=JSON.parse(await readFile(fixture,'utf8'))
+ const data=await until(async()=>{
+  if(child.exitCode!==null)throw Error('HOST_EXITED_BEFORE_FIXTURE')
+  try{return JSON.parse(await readFile(fixture,'utf8'))}catch(e){if(e.code==='ENOENT')return false;throw e}
+ },'NATIVE_FIXTURE_NOT_READY',25000)
  assert.equal(data.projects.length,3);assert.equal(data.sessions.length,3)
+ console.log('NATIVE_FIXTURE_READY=PASS')
  const [a1,a2,b1]=data.projects
  for(const sub of ['a','b']){const r=await http(sub);assert.equal(r.status,200);assert.match(await r.text(),/__DSH_BOOT__/)}
  await until(()=>requests>=2,'SNAPSHOT_NOT_FETCHED')
