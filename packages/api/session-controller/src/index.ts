@@ -79,6 +79,10 @@ declare module '@deepseek-ai/cordis' {
      * @mode waterfall
      */
     'aya-public/session-create'(principal: Principal, request: SessionCreateRequest, next: () => Promise<{request: SessionCreateRequest; selection: ModelSelection} | undefined>): Promise<{request: SessionCreateRequest; selection: ModelSelection} | undefined>
+    /** Refresh deployment-owned routes before building the native catalog.
+     * @mode waterfall
+     */
+    'aya-public/catalog-refresh'(principal: Principal, next: () => Promise<boolean>): Promise<boolean>
     /** Deployment-owned catalog projection.
      * @mode waterfall
      */
@@ -350,8 +354,9 @@ export class SessionController extends TypertRemoteService {
   @Remote('modelCatalog')
   async modelCatalog(): Promise<ModelCatalog> {
     const principal = principalOf(this.ctx.invocation)
+    if (principal === undefined || String(principal.kind) !== 'aya-user') return buildModelCatalog(this.ctx)
+    if (!await this.ctx.waterfall('aya-public/catalog-refresh', principal, () => Promise.resolve(false))) throw new RemoteError('gateway/bad-request', 'Public catalog unavailable', {})
     const catalog = await buildModelCatalog(this.ctx)
-    if (principal === undefined || String(principal.kind) !== 'aya-user') return catalog
     const filtered = await this.ctx.waterfall('aya-public/catalog', principal, catalog, () => Promise.resolve(undefined))
     if (filtered === undefined) throw new RemoteError('gateway/bad-request', 'Public catalog unavailable', {})
     return filtered

@@ -48,14 +48,22 @@ export function publicPromptSections(policy){
   {name:'aya:plan',order:20,text:policy.planSystemPrompt,interpolate:false},
  ]
 }
-export function installPublicSessionHooks(ctx,root,entryFor,client){
+export function installPublicSessionHooks(ctx,root,entryFor,client,refresh){
  const live=principal=>{const entry=entryFor(principal);if(!entry||entry.peer.signal.aborted||entry.claim.expiresAt<=Math.floor(Date.now()/1000))throw Error('AYA_NATIVE_IDENTITY_DENIED');return entry}
  const identity=principal=>({kind:principal.identityKind,id:principal.subject})
  const owned=principal=>ownedWorkspace(root,principal,ctx.workspaceRegistry)
  const policy=async(principal,signal)=>{live(principal);const p=await client.policy(identity(principal),signal);live(principal);if(!p)throw Error('AYA_NATIVE_POLICY_DENIED');return p}
+ const refreshLive=async principal=>{live(principal);if(refresh)await refresh();live(principal)}
+ ctx.on('aya-public/catalog-refresh',async(principal,next)=>{
+  if(principal.kind!=='aya-user')return next()
+  await refreshLive(principal);return true
+ })
  ctx.on('aya-public/session-create',async(principal,request,next)=>{
   if(principal.kind!=='aya-user')return next()
-  return publicSessionRequest(owned(principal),request,await policy(principal))
+  await refreshLive(principal)
+  const admitted=publicSessionRequest(owned(principal),request,await policy(principal))
+  if(refresh&&admitted&&!await ctx.llm.isModelInCatalog(admitted.selection.provider,admitted.selection.model))return undefined
+  live(principal);return admitted
  })
  ctx.on('aya-public/catalog',async(principal,catalog,next)=>{
   if(principal.kind!=='aya-user')return next()
@@ -64,11 +72,15 @@ export function installPublicSessionHooks(ctx,root,entryFor,client){
  ctx.on('aya-public/model-select',async(principal,request,next)=>{
   if(principal.kind!=='aya-user')return next()
   if(!owned(principal)?.sessionIds.includes(request.sessionId))return false
-  return allowedSelection(await policy(principal),request.provider,request.model)
+  await refreshLive(principal)
+  if(!allowedSelection(await policy(principal),request.provider,request.model))return false
+  const available=!refresh||await ctx.llm.isModelInCatalog(request.provider,request.model)
+  live(principal);return available
  })
  ctx.on('aya-public/prompt',async(principal,request,signal,next)=>{
   if(principal.kind!=='aya-user')return next()
   if(!publicTextPrompt(owned(principal),request))return false
+  await refreshLive(principal)
   const p=await policy(principal,signal)
   return typeof p.remaining==='number'&&p.remaining>0
  })

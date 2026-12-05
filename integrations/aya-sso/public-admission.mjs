@@ -59,8 +59,8 @@ export function apply(ctx) {
         if(publicWorkspacePath(root,entry.claim)===workspaces[0].path)return {kind:entry.claim.identityKind,id:entry.claim.subject,clientIp:entry.clientIp}
       }
     }
-    installPublicSessionHooks(ctx,root,entryFor,client)
-    installPublicExecution(ctx,resolveIdentity,client)
+    const registry=installPublicExecution(ctx,resolveIdentity,client)
+    installPublicSessionHooks(ctx,root,entryFor,client,registry?.refresh)
     ctx.on('system-prompt/assemble',async(_assembly,context,next)=>{
       const current=await next()
       if(!context.session)return current

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { describePublicAttempt, installPublicExecution, relayPayload } from './public-execution.mjs'
+import { describePublicAttempt, installPublicExecution, relayPayload, sanitizeRelayCatalog } from './public-execution.mjs'
 
 const identity={kind:'account',id:'account-a'}
 const request={sessionId:'a1',provider:'opencode',model:'test',maxTokens:128,messages:[{role:'user',content:[{type:'text',text:'hello'}]}]}
@@ -80,27 +80,46 @@ assert.equal(body.reservationId,ticket)
 assert.equal(body.sessionId,undefined)
 assert.throws(()=>relayPayload(relayAttempt,'invalid',relayRequest))
 assert.throws(()=>relayPayload(relayAttempt,ticket,{...relayRequest,maxTokens:1025}))
-let relayHook,adapter,dispatches=0,settled=0,disposed=0,release
-const relayCtx={tools:{guard(){}},llm:{registerAdapter(ids,value){assert.deepEqual(ids,['sensenova']);adapter=value;return()=>disposed++}},effect(f){release=f()},on(name,fn){assert.equal(name,'llm/stream');relayHook=fn}}
+let relayHook,adapter,dispatches=0,settled=0,disposed=0,release,registered=[],replacements=0,catalogCalls=0
+const relayCtx={tools:{guard(){}},llm:{registerAdapter(ids,value){assert.deepEqual(ids,['sensenova']);registered=ids;adapter=value;const dispose=()=>{disposed++;registered=[]};dispose.replace=ids=>{registered=ids;replacements++};return dispose}},effect(f){release=f()},on(name,fn){assert.equal(name,'llm/stream');relayHook=fn}}
 const relayModel={provider:'sensenova',id:relayRequest.model,name:'Flash Lite',context:{contextWindow:32768},inputModalities:['text'],defaultMaxTokens:1024}
+let catalogRows=[relayModel],catalogBroken=false
 const relayClient={
  async policy(){return {models:[relayAttempt.model],maxOutputTokens:128,maxConcurrentTurns:1}},
  async reserve(a){return {ok:true,reserved:a.inputTokens+a.maxOutputTokens,reservationId:ticket}},
  async settle(){settled++},
- relay:{async catalog(){return [relayModel]},async *stream(a,id,options){dispatches++;assert.deepEqual(relayPayload(a,id,options),body);yield {type:'finish',reason:{kind:'stop'}}}}
+ relay:{async catalog(){catalogCalls++;if(catalogBroken)throw Error('offline');return catalogRows},async *stream(a,id,options){dispatches++;assert.deepEqual(relayPayload(a,id,options),body);yield {type:'finish',reason:{kind:'stop'}}}}
 }
 try{
  process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT='true'
- installPublicExecution(relayCtx,()=>identity,relayClient)
+ const registry=installPublicExecution(relayCtx,()=>identity,relayClient)
+ assert.deepEqual(registered,[])
+ await Promise.all([registry.refresh(),registry.refresh()]);assert.equal(catalogCalls,1)
  assert.deepEqual(await adapter.listModels('sensenova'),[relayModel])
- assert.equal((await adapter.prepareCall('sensenova',relayModel.id)).model,relayModel)
+ assert.deepEqual((await adapter.prepareCall('sensenova',relayModel.id)).model,relayModel)
  await assert.rejects(adapter.resolveModel('sensenova','not-approved'))
  await assert.rejects(adapter.stream().next(),/RELAY_REQUIRED/)
  const chunks=[]
  for await(const c of relayHook(relayRequest,()=>{throw Error('direct provider fallback')}))chunks.push(c)
  assert.deepEqual(chunks,[{type:'finish',reason:{kind:'stop'}}])
  assert.equal(dispatches,1);assert.equal(settled,0)
- release();assert.equal(disposed,1)
+ const custom={...relayModel,provider:'custom',id:'vendor/model-v2',name:'Custom'}
+ catalogRows=[relayModel,custom];await registry.refresh()
+ assert.deepEqual(registered,['custom','sensenova']);assert.equal(replacements,1)
+ assert.deepEqual(await adapter.listModels('custom'),[custom])
+ assert.equal((await adapter.prepareCall('custom',custom.id)).model.id,custom.id)
+ await registry.refresh();assert.equal(replacements,1)
+ const denied={...relayRequest,provider:'custom',model:custom.id}
+ await assert.rejects(relayHook(denied,()=>{throw Error('fallback')}).next(),/POLICY_DENIED/)
+ catalogRows=[custom];await registry.refresh();assert.deepEqual(registered,['custom'])
+ await assert.rejects(adapter.resolveModel('sensenova',relayModel.id),/MODEL_DENIED/)
+ catalogBroken=true;await assert.rejects(registry.refresh(),/offline/);assert.deepEqual(registered,[])
+ await assert.rejects(adapter.resolveModel('custom',custom.id),/MODEL_DENIED/)
+ catalogBroken=false;await registry.refresh();assert.deepEqual(registered,['custom'])
+ assert.throws(()=>sanitizeRelayCatalog([custom,custom]),/CATALOG_INVALID/)
+ assert.deepEqual(sanitizeRelayCatalog([{...custom,id:'https://bad'}]),[])
+ assert.equal(sanitizeRelayCatalog([{...custom,apiKey:'never-forward'}])[0].apiKey,undefined)
+ release();assert.equal(disposed,1);await assert.rejects(registry.refresh(),/CLOSED/)
  console.log('Native relay metadata and dispatch: quota ticket, no direct fallback, no public settlement PASS (mock Host)')
 }finally{
  if(old===undefined)delete process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT
