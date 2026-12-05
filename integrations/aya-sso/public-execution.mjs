@@ -1,4 +1,5 @@
 import { request } from 'node:http'
+import { randomBytes } from 'node:crypto'
 
 const validRoute=(p,m)=>typeof p==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(p)&&typeof m==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,135}$/.test(m)&&!m.includes('://')&&('harness:'+p+'/'+m).length<=145
 
@@ -188,8 +189,11 @@ export function installPublicExecution(ctx,resolveIdentity,client){
   active.set(key,(active.get(key)??0)+1)
   try{
    options.signal?.throwIfAborted()
-   const result=await client.reserve(attempt,options.signal)
-   if(result?.ok!==true||result.reserved!==attempt.inputTokens+attempt.maxOutputTokens)throw Error('AYA_NATIVE_RESERVATION_DENIED')
+   // A trusted per-attempt ID binds the atomic durable quota reservation.
+   // Never retry a provider dispatch after an ambiguous reservation response.
+   const attemptId=randomBytes(32).toString('hex')
+   const result=await client.reserve({...attempt,attemptId},options.signal)
+   if(result?.ok!==true||result.reserved!==attempt.inputTokens+attempt.maxOutputTokens||result.reservationId!==attemptId)throw Error('AYA_NATIVE_RESERVATION_DENIED')
    options.signal?.throwIfAborted()
    let actual,ambiguous=false,finished=false
    const reservationId=result.reservationId
