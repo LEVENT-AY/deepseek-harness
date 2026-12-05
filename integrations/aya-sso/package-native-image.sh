@@ -4,7 +4,7 @@ set -euo pipefail
 [[ "${SOURCE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
 context=/tmp/aya-native-image
 mkdir -p "$context/integrations"
-cp integrations/aya-sso/public-{admission,assertion,execution,session-policy,workspace-policy}.mjs "$context/integrations/"
+cp integrations/aya-sso/public-{admission,assertion,execution,session-policy,workspace-policy,project-policy,project-remote,project-resource}.mjs "$context/integrations/"
 cp integrations/aya-sso/public-profile.patch.yml "$context/integrations/"
 python3 - <<'PY'
 import json, pathlib, tarfile
