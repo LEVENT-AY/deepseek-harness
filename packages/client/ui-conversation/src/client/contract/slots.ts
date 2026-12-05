@@ -242,6 +242,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
       owner: {
         /** Parent-owned visibility shared with the header container styling. */
         hideChrome: boolean
+        /** Compact single-row public AYA layout; other shells retain native geometry. */
+        compact?: boolean
       }
     }
     /** Optional replacement for one Session breadcrumb title; overlays must portal because the title area clips overflow. */
@@ -662,6 +664,8 @@ export interface ComposerBarInjected {
 export interface InputControlOwnerProps {
   /** Whether the composer currently refuses interaction. */
   locked: boolean
+  /** The native model seat may be mounted in the public conversation header. */
+  placement?: 'header'
 }
 
 /** A toolbar activity hides ordinary accessory controls while expanded; its occupant must release expansion on unmount. */

@@ -16,6 +16,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from 'react'
 import clsx from 'clsx'
+import { createPortal } from 'react-dom'
+import { isAyaPublicSurface } from './aya-public-surface.ts'
 import {
   focusWithoutRing, IconPlusOutlineMedium, IconTriangleRightFillRegular, IconWarningOutlineRegular, Toast, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -154,6 +156,25 @@ export const InputBar = memo(function InputBar({
   }, [])
   const cardRef = useRef<HTMLDivElement | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [headerModelSeat, setHeaderModelSeat] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (occurrence !== 'main' || !isAyaPublicSurface() || sessionId === undefined) {
+      setHeaderModelSeat(null)
+      return
+    }
+    // The main header and composer share this resident root. Keep the original
+    // slot owner and its session/lock contract; never mount two model seats.
+    const root = cardRef.current?.closest('[data-aya-public-main]')
+    const target = root?.querySelector<HTMLElement>('[data-aya-header-model]') ?? null
+    setHeaderModelSeat(target)
+    if (target !== null || root === null || root === undefined || typeof MutationObserver === 'undefined') return
+    const observer = new MutationObserver(() => {
+      const next = root.querySelector<HTMLElement>('[data-aya-header-model]')
+      if (next !== null) { setHeaderModelSeat(next); observer.disconnect() }
+    })
+    observer.observe(root, { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [sessionId, occurrence])
 
   const continuable = subagent?.address.mode === 'continuable'
   const disabled = removed || inert || !live || blocked !== undefined
@@ -544,7 +565,10 @@ export const InputBar = memo(function InputBar({
               {input === undefined || sessionId === undefined
                 ? null
                 : renderSlot('conversation.input.right', {})}
-              {sessionId === undefined ? null : renderSlot('conversation.input.model', { locked: modelSeatLocked })}
+              {sessionId === undefined ? null : headerModelSeat === null ? renderSlot('conversation.input.model', { locked: modelSeatLocked }) : createPortal(
+                <div className={css.ayaModelPortal} onClick={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()}>
+                  {renderSlot('conversation.input.model', { locked: modelSeatLocked, placement: 'header' })}
+                </div>, headerModelSeat)}
             </div>
             {input === undefined || sessionId === undefined ? null : <div className={activity ? css.activityExpanded : css.activity}>
               {renderSlot('conversation.input.activity', { locked, onActiveChange: setActivity })}

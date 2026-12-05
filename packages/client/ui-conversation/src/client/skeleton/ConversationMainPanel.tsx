@@ -2,6 +2,7 @@ import type { ConversationSlotProps } from '../contract/slots.ts'
 import { conversationPhase } from '../contract/snapshot.ts'
 import { ConversationWidthControls } from './ConversationWidthControls.tsx'
 import css from './ConversationRoot.module.css'
+import { isAyaPublicSurface } from './aya-public-surface.ts'
 
 const CONTENT_SLOTS = { widthControls: ConversationWidthControls }
 
@@ -35,7 +36,7 @@ export function ConversationMainPanel(props: ConversationSlotProps) {
   const phase = settling ? 'settling' : hero ? 'hero' : 'active'
 
   return (
-    <div className={css.root} data-phase={phase}>
+    <div className={css.root} data-phase={phase} data-aya-public-main={isAyaPublicSurface() ? '' : undefined}>
       {renderSlot('conversation.header', {})}
       {renderFactorySlot('conversation.content', {
         variant: 'main',

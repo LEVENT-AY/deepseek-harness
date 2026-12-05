@@ -392,3 +392,11 @@
   height: 12px;
   color: var(--dsw-alias-label-tertiary);
 }
+
+/* Native model menu uses the same anchor, opening below the public header. */
+.headerMenu {
+  top: calc(anchor(bottom) + 8px);
+  bottom: 12px;
+  align-self: safe start;
+  max-height: min(360px, calc(100dvh - 96px));
+}

@@ -107,7 +107,7 @@ function equalBreadcrumbs(left: readonly Breadcrumb[], right: readonly Breadcrum
  * @returns Session navigation controls, with title and tabs after conversation starts.
  */
 export function ConversationSessionHeader({
-  sessionId, hideChrome, useSessions, useConversationViews, useStore,
+  sessionId, hideChrome, compact = false, useSessions, useConversationViews, useStore,
   renderSlot, renderFactorySlot, open, useContextMenu, selectView, setPinned, t, useEntryPins, useEntryActions,
 }: ConversationSessionHeaderProps) {
   const { getTriggerProps } = useContextMenu()
@@ -126,7 +126,7 @@ export function ConversationSessionHeader({
   // switch, that read would force layout of the whole newly mounted page inside this commit.
   useEffect(() => {
     const row = tabRow.current
-    if (row === null || !hasEntryActions || typeof ResizeObserver === 'undefined') return
+    if (compact || row === null || !hasEntryActions || typeof ResizeObserver === 'undefined') return
     // The row has padding but no border or scrollbar, so its rounded border-box width equals clientWidth.
     // A transition keeps React 19 from rendering the fold inside this delivery together with synchronous updates
     // from other observers, where the resized row would leave a ResizeObserver notification undelivered.
@@ -139,16 +139,16 @@ export function ConversationSessionHeader({
     })
     observer.observe(row, { box: 'border-box' })
     return () => { observer.disconnect() }
-  }, [showTabs, hasEntryActions])
+  }, [showTabs, hasEntryActions, compact])
   const { visibleTabs, moreTabs } = useMemo(() => {
     const preferred = [
       ...tabs.filter(tab => tab.id === FIXED_VIEW_ID),
       ...tabs.filter(tab => tab.id !== FIXED_VIEW_ID && !unpinned.includes(tab.id)),
     ]
-    const visibleTabs = hasEntryActions ? preferred.slice(0, visibleViewLimit) : preferred
+    const visibleTabs = compact && hasEntryActions ? [] : hasEntryActions ? preferred.slice(0, visibleViewLimit) : preferred
     const visibleIds = new Set(visibleTabs.map(tab => tab.id))
     return { visibleTabs, moreTabs: tabs.filter(tab => !visibleIds.has(tab.id)) }
-  }, [tabs, unpinned, hasEntryActions, visibleViewLimit])
+  }, [tabs, unpinned, hasEntryActions, visibleViewLimit, compact])
   const currentInMore = moreTabs.some(tab => tab.id === active?.id)
   return (
     <>
