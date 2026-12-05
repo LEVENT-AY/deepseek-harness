@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { describePublicAttempt, installPublicExecution } from './public-execution.mjs'
+import { describePublicAttempt, installPublicExecution, relayPayload } from './public-execution.mjs'
 
 const identity={kind:'account',id:'account-a'}
 const request={sessionId:'a1',provider:'opencode',model:'test',maxTokens:128,messages:[{role:'user',content:[{type:'text',text:'hello'}]}]}
@@ -66,6 +66,42 @@ try{
  client.settle=async()=>{throw Error('unavailable')}
  assert.deepEqual(await collect(stream(request,sequence(good))),good)
  console.log('Native execution quota boundary and authoritative settlement PASS (mock Host)')
+}finally{
+ if(old===undefined)delete process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT
+ else process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT=old
+}
+
+const relayRequest={...request,provider:'sensenova',model:'sensenova-6.8-flash-lite',messages:[{role:'system',id:'private-session-id',content:[{type:'text',text:'policy'}]},{role:'user',content:[{type:'text',text:'hello'}]}]}
+const relayAttempt=describePublicAttempt(relayRequest,identity)
+const ticket='a'.repeat(64)
+const body=relayPayload(relayAttempt,ticket,relayRequest)
+assert.deepEqual(body.messages,[{role:'system',content:[{type:'text',text:'policy'}]},{role:'user',content:[{type:'text',text:'hello'}]}])
+assert.equal(body.reservationId,ticket)
+assert.equal(body.sessionId,undefined)
+assert.throws(()=>relayPayload(relayAttempt,'invalid',relayRequest))
+assert.throws(()=>relayPayload(relayAttempt,ticket,{...relayRequest,maxTokens:1025}))
+let relayHook,adapter,dispatches=0,settled=0,disposed=0,release
+const relayCtx={tools:{guard(){}},llm:{registerAdapter(ids,value){assert.deepEqual(ids,['sensenova']);adapter=value;return()=>disposed++}},effect(f){release=f()},on(name,fn){assert.equal(name,'llm/stream');relayHook=fn}}
+const relayModel={provider:'sensenova',id:relayRequest.model,name:'Flash Lite',context:{contextWindow:32768},inputModalities:['text'],defaultMaxTokens:1024}
+const relayClient={
+ async policy(){return {models:[relayAttempt.model],maxOutputTokens:128,maxConcurrentTurns:1}},
+ async reserve(a){return {ok:true,reserved:a.inputTokens+a.maxOutputTokens,reservationId:ticket}},
+ async settle(){settled++},
+ relay:{async catalog(){return [relayModel]},async *stream(a,id,options){dispatches++;assert.deepEqual(relayPayload(a,id,options),body);yield {type:'finish',reason:{kind:'stop'}}}}
+}
+try{
+ process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT='true'
+ installPublicExecution(relayCtx,()=>identity,relayClient)
+ assert.deepEqual(await adapter.listModels('sensenova'),[relayModel])
+ assert.equal((await adapter.prepareCall('sensenova',relayModel.id)).model,relayModel)
+ await assert.rejects(adapter.resolveModel('sensenova','not-approved'))
+ await assert.rejects(adapter.stream().next(),/RELAY_REQUIRED/)
+ const chunks=[]
+ for await(const c of relayHook(relayRequest,()=>{throw Error('direct provider fallback')}))chunks.push(c)
+ assert.deepEqual(chunks,[{type:'finish',reason:{kind:'stop'}}])
+ assert.equal(dispatches,1);assert.equal(settled,0)
+ release();assert.equal(disposed,1)
+ console.log('Native relay metadata and dispatch: quota ticket, no direct fallback, no public settlement PASS (mock Host)')
 }finally{
  if(old===undefined)delete process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT
  else process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT=old
