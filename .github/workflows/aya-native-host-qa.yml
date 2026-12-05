@@ -60,7 +60,7 @@ jobs:
           const quota=new Map(),reservations=new Map(),settlements=[]
           const modelId='sensenova-6.8-flash-lite',routeId='harness:sensenova/'+modelId
           const model={provider:'sensenova',id:modelId,name:'Synthetic relay QA',inputModalities:['text'],defaultMaxTokens:128,context:{contextWindow:32768},systemPromptUpdate:'in-history'}
-          let longStarted=false
+          let longStarted=false,longTurns=0
           const policyServer=createServer(async(req,res)=>{
             const respond=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(body))}
             try{
@@ -92,8 +92,9 @@ jobs:
                 res.writeHead(200,{'Content-Type':'application/x-ndjson'})
                 const send=c=>res.write(JSON.stringify(c)+'\n')
                 send({type:'block-start',index:0,blockType:'text'})
-                if(history.includes('long synthetic turn')){
+                if(value.messages.filter(m=>m.role==='user').at(-1)?.content.some(b=>b.type==='text'&&b.text==='long synthetic turn')){
                   longStarted=true
+                  longTurns++
                   await sleep(33_000)
                 }
                 if(res.destroyed)return
@@ -207,6 +208,7 @@ jobs:
             await reply(sa.sessionId,'QA-UPDATED-REPLY')
             assert.equal(quota.get('a'.repeat(48)),2)
             assert.equal(quota.has('b'.repeat(48)),false)
+            assert.equal(longTurns,1)
             assert.equal(settlements.length,2)
             assert.ok(settlements.every(x=>x.actual===50))
             assert.equal((await rpc('session/prompt',guestA(),prompt(sa.sessionId,'must be denied'))).ok,false)
