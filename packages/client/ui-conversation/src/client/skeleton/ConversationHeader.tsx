@@ -26,7 +26,7 @@ export function ConversationHeader({ sessionId, useSession, useConversation, ren
         // The empty title row keeps the blank-Session header height, so the
         // Hero centers its input card at the same offset before a Session exists.
         ? <div className={css.titleRow} />
-        : renderSlot('conversation.session.header', { hideChrome: blank, compact })}
+        : renderSlot('conversation.session.header', { hideChrome: blank, ...(compact ? { compact: true } : {}) })}
       {compact && <div className={css.ayaModelSeat} data-aya-header-model="" />}
       {compact && <AyaPublicAccount running={session?.running ?? false} />}
     </header>

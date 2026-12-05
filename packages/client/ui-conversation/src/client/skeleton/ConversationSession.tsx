@@ -145,7 +145,7 @@ export function ConversationSessionHeader({
       ...tabs.filter(tab => tab.id === FIXED_VIEW_ID),
       ...tabs.filter(tab => tab.id !== FIXED_VIEW_ID && !unpinned.includes(tab.id)),
     ]
-    const visibleTabs = compact && hasEntryActions ? [] : hasEntryActions ? preferred.slice(0, visibleViewLimit) : preferred
+    const visibleTabs = compact && hasEntryActions ? preferred.slice(0, 1) : hasEntryActions ? preferred.slice(0, visibleViewLimit) : preferred
     const visibleIds = new Set(visibleTabs.map(tab => tab.id))
     return { visibleTabs, moreTabs: tabs.filter(tab => !visibleIds.has(tab.id)) }
   }, [tabs, unpinned, hasEntryActions, visibleViewLimit, compact])

@@ -9,7 +9,7 @@ on:
       - "packages/core/agent-loop/**"
       - ".github/workflows/aya-native-host-qa.yml"
   push:
-    branches: [aya-native-public-pilot-20261204, aya-public-browser-fix-20261205]
+    branches: [aya-native-public-pilot-20261204, aya-public-browser-fix-20261205, aya-unified-ux-v1-20261205]
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,6 +34,9 @@ jobs:
           node-version: '24.22.3'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Verify public UX route scope and original header geometry
+        if: github.ref_name == 'aya-unified-ux-v1-20261205'
+        run: pnpm exec vitest run packages/client/ui-conversation/tests/aya-public-surface.client.spec.ts packages/client/ui-conversation/tests/header-styles.client.spec.ts
       - name: Build actual CLI, native Host and Web client
         run: pnpm run build --serial
       - name: Verify public admission fixture and native non-owner event isolation
@@ -161,7 +164,12 @@ jobs:
             const prefix='/aya-public-harness'
             const targetPath=url=>url===prefix?'/':url.startsWith(prefix+'/')?url.slice(prefix.length):undefined
             const signHeaders=req=>({...req.headers,'x-aya-harness-assertion':token('guest',browserGuest,'GUEST')})
+            const unified=process.env.GITHUB_REF_NAME==='aya-unified-ux-v1-20261205'
             const proxy=createServer((req,res)=>{
+              if(unified && req.url==='/api/ai-builder/v5/harness/native-ui' && req.method==='GET'){
+                res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'private, no-store'})
+                return res.end(JSON.stringify({ok:true,summary:{account:'guest',plan:'GUEST',availability:'available',remainingAttempts:Math.max(0,2-(quota.get(browserGuest)??0))}}))
+              }
               const target=targetPath(req.url)
               if(!target){res.writeHead(404);res.end();return}
               const upstream=httpRequest({hostname:'127.0.0.1',port,path:target,method:req.method,headers:signHeaders(req)},r=>{
@@ -226,6 +234,27 @@ jobs:
                 await page.keyboard.press('Escape')
                 assert.equal(quota.has(browserGuest),false)
                 console.log('NATIVE_HOST_REAL_GUEST_COMPOSER=PASS')
+                const verifyHeader=async()=>{
+                  const header=page.locator('[data-aya-public-header]')
+                  await header.waitFor({state:'visible'})
+                  assert.equal(await header.count(),1)
+                  const model=header.locator('[data-aya-header-model-trigger]')
+                  await model.waitFor({state:'visible'})
+                  assert.equal(await page.locator('[data-aya-header-model-trigger]').count(),1)
+                  const account=header.getByLabel('AYA account')
+                  await account.waitFor({state:'visible'})
+                  const geometry=await header.evaluate(el=>({height:el.getBoundingClientRect().height,overflow:el.scrollWidth>el.clientWidth+1}))
+                  assert.ok(geometry.height<=64 && !geometry.overflow,JSON.stringify(geometry))
+                  await model.click()
+                  await page.locator('[data-model-menu]').waitFor({state:'visible'})
+                  await page.keyboard.press('Escape')
+                  await page.locator('[data-model-menu]').waitFor({state:'hidden'})
+                  await account.click()
+                  await header.getByRole('link',{name:'Log in',exact:true}).waitFor({state:'visible'})
+                  assert.equal(await header.getByRole('link',{name:'Log in',exact:true}).getAttribute('href'),'/login?callbackUrl=%2Faya-native-entry')
+                  await page.keyboard.press('Escape')
+                }
+                if(unified)await verifyHeader()
                 // Real browser turn (mock provider), then reload and verify history.
                 await input.fill('browser synthetic turn')
                 await input.press('Enter')
@@ -235,6 +264,13 @@ jobs:
                 await page.getByText('QA-NATIVE-REPLY',{exact:true}).waitFor({timeout:15000})
                 assert.equal(quota.get(browserGuest),1)
                 console.log('NATIVE_HOST_REAL_GUEST_TURN_RELOAD=PASS')
+                if(unified){
+                  await verifyHeader()
+                  await page.setViewportSize({width:390,height:844})
+                  await verifyHeader()
+                  assert.equal(quota.get(browserGuest),1)
+                  console.log('AYA_PUBLIC_SINGLE_HEADER_MODEL_ACCOUNT_DESKTOP_MOBILE=PASS')
+                }
               } catch(error) {
                 console.error('AYA_BROWSER_TRACE='+JSON.stringify(trace))
                 console.error('AYA_BROWSER_DOM='+JSON.stringify(await page.evaluate(()=>({path:location.pathname,inputs:document.querySelectorAll('[data-composer-input]').length,editable:document.querySelectorAll('[contenteditable=true]').length,body:document.body.innerText.slice(0,1200)}))))
