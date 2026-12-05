@@ -41,3 +41,24 @@ assert.ok(read.every(x=>!x.role.actions.includes('session/prompt')))
 assert.ok(write.some(x=>x.resource.id==='a1'&&x.role.actions.includes('session/prompt')))
 assert.ok(write.every(x=>x.resource.id!=='b1'&&!x.role.actions.includes('session/attachment')))
 console.log('Native session policy and dynamic changes PASS (mock Host)')
+
+// Demand-driven refresh must precede catalog construction and model admission.
+let refreshes=0,offline=false,available=true
+ctx.llm={async isModelInCatalog(provider,model){return available&&provider==='q'&&model==='n'}}
+installPublicSessionHooks(ctx,root,p=>entries.get(p),{async policy(w){return policies[w.id]}},async()=>{refreshes++;if(offline)throw Error('relay offline')})
+assert.equal(await call('aya-public/catalog-refresh',a),true)
+assert.equal(refreshes,1)
+assert.equal((await call('aya-public/session-create',a,{})).selection.provider,'q')
+assert.equal(await call('aya-public/model-select',a,{sessionId:'a1',provider:'q',model:'n'}),true)
+assert.equal(refreshes,3)
+available=false
+assert.equal(await call('aya-public/session-create',a,{}),undefined)
+assert.equal(await call('aya-public/model-select',a,{sessionId:'a1',provider:'q',model:'n'}),false)
+const before=refreshes
+assert.equal(await call('aya-public/model-select',a,{sessionId:'b1',provider:'q',model:'n'}),false)
+assert.equal(refreshes,before)
+offline=true
+await assert.rejects(call('aya-public/catalog-refresh',a),/relay offline/)
+await assert.rejects(call('aya-public/session-create',a,{}),/relay offline/)
+await assert.rejects(call('aya-public/prompt',a,request,new AbortController().signal),/relay offline/)
+console.log('Dynamic registry refresh precedes admission; unavailable routes and foreign sessions denied PASS')
