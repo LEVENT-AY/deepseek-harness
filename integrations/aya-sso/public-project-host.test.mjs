@@ -2,19 +2,25 @@
 import assert from 'node:assert/strict'
 import {generateKeyPairSync,randomBytes,sign} from 'node:crypto'
 import {createServer} from 'node:http'
-import {mkdir,readFile,writeFile} from 'node:fs/promises'
+import {mkdir,mkdtemp,readFile,writeFile,access,rm} from 'node:fs/promises'
+import {constants} from 'node:fs'
 import {join,dirname} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {createRequire} from 'node:module'
 import {spawn} from 'node:child_process'
 import {setTimeout as sleep} from 'node:timers/promises'
-const dir=dirname(fileURLToPath(import.meta.url)),root='/data/workspaces',port=18987
+const dir=dirname(fileURLToPath(import.meta.url)),port=18987
+// Docker creates WORKDIR in a fresh /data tmpfs as root. Keep this non-root
+// lab's workspace and DSH state in a new private directory owned by its UID.
+const lab=await mkdtemp('/data/aya-power-v18-'),root=join(lab,'workspaces')
 const require=createRequire('/opt/aya-runtime/package.json')
 const WS=createRequire(require.resolve('@deepseek-ai/dsh-api-gateway'))('ws')
 const {privateKey,publicKey}=generateKeyPairSync('ed25519')
 const key=randomBytes(32).toString('hex'),fixture=join(dir,'fixture.json')
 let revoked=false,unavailable=false,requests=0
-await mkdir(root,{recursive:true})
+await mkdir(root,{mode:0o700})
+await access(root,constants.W_OK|constants.X_OK)
+console.log('NATIVE_LAB_WRITABLE=PASS uid='+process.getuid())
 const policy=createServer(async(req,res)=>{
  const respond=(status,body)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(body))}
  try{
@@ -31,8 +37,8 @@ const policy=createServer(async(req,res)=>{
 await new Promise(r=>policy.listen(3100,'127.0.0.1',r))
 const patch=join(dir,'lab.patch.yml')
 await writeFile(patch,(await readFile(join(dir,'public-profile.patch.yml'),'utf8')).replace('/opt/aya-sso/public-admission.mjs',join(dir,'public-admission.mjs'))+"\n    - id: aya-power-host-test-fixture\n      name: "+join(dir,'public-project-host-fixture.mjs')+"\n")
-const env={...process.env,DSH_HOME:'/data/dsh',AYA_HARNESS_PUBLIC_READ_PILOT:'true',AYA_HARNESS_POWER_READ_PILOT:'true',AYA_HARNESS_PUBLIC_EXECUTION_PILOT:'false',AYA_HARNESS_PUBLIC_WORKSPACE_ROOT:root,AYA_HARNESS_SSO_PUBLIC_KEY_B64:publicKey.export({type:'spki',format:'der'}).toString('base64'),AYA_HARNESS_NATIVE_RUNTIME_KEY:key,AYA_HARNESS_NATIVE_POLICY_URL:'http://aya-native-policy-internal:3100',AYA_HARNESS_NATIVE_RELAY_ENABLED:'false',POWER_FIXTURE_FILE:fixture}
-const child=spawn(process.execPath,['/opt/aya-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js','--profile','web','--patch',patch,'--no-open','--host','127.0.0.1','--port',String(port)],{env,stdio:['ignore','pipe','pipe']})
+const env={...process.env,DSH_HOME:join(lab,'dsh'),AYA_HARNESS_PUBLIC_READ_PILOT:'true',AYA_HARNESS_POWER_READ_PILOT:'true',AYA_HARNESS_PUBLIC_EXECUTION_PILOT:'false',AYA_HARNESS_PUBLIC_WORKSPACE_ROOT:root,AYA_HARNESS_SSO_PUBLIC_KEY_B64:publicKey.export({type:'spki',format:'der'}).toString('base64'),AYA_HARNESS_NATIVE_RUNTIME_KEY:key,AYA_HARNESS_NATIVE_POLICY_URL:'http://aya-native-policy-internal:3100',AYA_HARNESS_NATIVE_RELAY_ENABLED:'false',POWER_FIXTURE_FILE:fixture}
+const child=spawn(process.execPath,['/opt/aya-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js','--profile','web','--patch',patch,'--no-open','--host','127.0.0.1','--port',String(port)],{env,cwd:root,stdio:['ignore','pipe','pipe']})
 let log='';for(const stream of [child.stdout,child.stderr])stream.on('data',b=>{log=(log+b.toString()).slice(-8000)})
 const origin='http://127.0.0.1:'+port
 const token=(sub,iat=Math.floor(Date.now()/1000))=>{const body='v1.'+Buffer.from(JSON.stringify({iss:'aya-sofia',aud:'aya-harness-public',sub,kind:'account',plan:'PRO',iat,exp:iat+30,jti:randomBytes(16).toString('base64url')})).toString('base64url');return body+'.'+sign(null,Buffer.from(body),privateKey).toString('base64url')}
@@ -92,4 +98,4 @@ try{
  console.log('NATIVE_BACKEND_FAIL_CLOSED=PASS')
  console.log('POWER_V18_HOST=PASS')
 }catch(e){console.error('POWER_V18_FAILURE',e.message);console.error(log.replaceAll(key,'[REDACTED]').replace(/token=[A-Za-z0-9_-]+/g,'token=[REDACTED]'));process.exitCode=2}
-finally{for(const s of sockets)s.terminate();child.kill('SIGTERM');await Promise.race([new Promise(r=>child.once('exit',r)),sleep(1500)]);if(child.exitCode===null)child.kill('SIGKILL');policy.closeAllConnections();await new Promise(r=>policy.close(r))}
+finally{for(const s of sockets)s.terminate();child.kill('SIGTERM');await Promise.race([new Promise(r=>child.once('exit',r)),sleep(1500)]);if(child.exitCode===null)child.kill('SIGKILL');policy.closeAllConnections();await new Promise(r=>policy.close(r));await rm(lab,{recursive:true,force:true})}
