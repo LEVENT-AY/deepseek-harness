@@ -10,7 +10,7 @@ name: Release (dsh)
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [master, aya-native-public-pilot-20261204]
   workflow_dispatch:
 
 permissions:
