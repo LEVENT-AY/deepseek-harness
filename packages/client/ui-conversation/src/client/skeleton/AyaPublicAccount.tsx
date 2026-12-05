@@ -17,9 +17,9 @@ function parseSummary(value: unknown): Summary | null {
 
 type LocaleFace = Pick<LocaleRuntime, 'getSnapshot' | 'subscribe' | 'setLocale'>
 const copy = {
- en: { account: 'Account', myAccount: 'My account', loading: 'Loading…', unavailable: 'Account status unavailable', plan: 'Plan', remaining: 'Remaining attempts', paused: 'AI currently unavailable', login: 'Log in', signup: 'Create account', billing: 'Subscription and billing', plans: 'View plans', language: 'Language' },
- ar: { account: 'الحساب', myAccount: 'حسابي', loading: 'جاري التحميل…', unavailable: 'حالة الحساب غير متاحة', plan: 'الباقة', remaining: 'الطلبات المتبقية', paused: 'المحرك غير متاح حالياً', login: 'تسجيل الدخول', signup: 'إنشاء حساب', billing: 'الاشتراك والفواتير', plans: 'عرض الباقات', language: 'اللغة' },
- tr: { account: 'Hesap', myAccount: 'Hesabım', loading: 'Yükleniyor…', unavailable: 'Hesap durumu kullanılamıyor', plan: 'Paket', remaining: 'Kalan istekler', paused: 'Yapay zekâ şu anda kullanılamıyor', login: 'Giriş yap', signup: 'Hesap oluştur', billing: 'Abonelik ve faturalandırma', plans: 'Paketleri görüntüle', language: 'Dil' },
+ en: { account: 'Account', myAccount: 'My account', loading: 'Loading…', unavailable: 'Account status unavailable', plan: 'Plan', remaining: 'Remaining attempts', paused: 'AI currently unavailable', login: 'Log in', signup: 'Create account', billing: 'Subscription and billing', plans: 'View plans', language: 'Language', logout: 'Sign out' },
+ ar: { account: 'الحساب', myAccount: 'حسابي', loading: 'جاري التحميل…', unavailable: 'حالة الحساب غير متاحة', plan: 'الباقة', remaining: 'الطلبات المتبقية', paused: 'المحرك غير متاح حالياً', login: 'تسجيل الدخول', signup: 'إنشاء حساب', billing: 'الاشتراك والفواتير', plans: 'عرض الباقات', language: 'اللغة', logout: 'تسجيل الخروج' },
+ tr: { account: 'Hesap', myAccount: 'Hesabım', loading: 'Yükleniyor…', unavailable: 'Hesap durumu kullanılamıyor', plan: 'Paket', remaining: 'Kalan istekler', paused: 'Yapay zekâ şu anda kullanılamıyor', login: 'Giriş yap', signup: 'Hesap oluştur', billing: 'Abonelik ve faturalandırma', plans: 'Paketleri görüntüle', language: 'Dil', logout: 'Çıkış yap' },
 }
 const noLocale = { active: 'en', locales: [], revision: 0 } as const
 export function AyaPublicAccount({ running, locale }: { running: boolean; locale?: LocaleFace }) {
@@ -75,9 +75,12 @@ export function AyaPublicAccount({ running, locale }: { running: boolean; locale
           <a href="/login?callbackUrl=%2Faya-native-entry">{words.login}</a>
           <a href="/signup?callbackUrl=%2Faya-native-entry">{words.signup}</a>
         </> : <a href="/dashboard">{words.myAccount}</a>}
-        {summary?.account === 'account' && <a href="/dashboard/billing">{words.billing}</a>}
+        {summary?.account === 'account' && <>
+          <a href="/dashboard/billing">{words.billing}</a>
+          <a href="/api/auth/signout?callbackUrl=%2Flogin">{words.logout}</a>
+        </>}
         <a href="/#plans">{words.plans}</a>
-        <a href="/">AYA SOFIA</a>
+        <a href="/">{document.documentElement.dataset.ayaPublicBrandName ?? 'AYA SOFIA'}</a>
       </div>
     </details>
   )

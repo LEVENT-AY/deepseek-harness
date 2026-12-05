@@ -773,3 +773,8 @@
 .ayaAccountPanel select { max-width: 100%; color: inherit; background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l3); padding: 5px; border-radius: 6px; }
 :global(html[dir='rtl']) .ayaHeader { direction: rtl; }
 :global(html[dir='rtl']) .ayaHeader .titleCluster { mask-image: none; margin: 0; padding: 4px; }
+
+/* The public Arabic shell mirrors reading direction, while source code stays LTR. */
+:global(html[dir='rtl']) .root :global(pre),
+:global(html[dir='rtl']) .root :global(code) { direction: ltr; unicode-bidi: isolate; text-align: start; }
+:global(html[dir='rtl']) .root :global([contenteditable='true']) { unicode-bidi: plaintext; }

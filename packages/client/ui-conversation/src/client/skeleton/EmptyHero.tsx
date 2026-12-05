@@ -154,7 +154,7 @@ export function HeroShell({ t, renderSlot, headline, children }: HeroShellProps)
           </span>
           <span className={css.titleGroup}>
             {/* Own element: keeps the headline text addressable apart from the badge. */}
-            <span>{headline ?? t('hero.headline')}</span>
+            <span>{headline ?? (typeof document === 'undefined' ? undefined : document.documentElement.dataset.ayaPublicBrandName) ?? t('hero.headline')}</span>
             {headline === undefined && <span className={css.previewBadge}>{t('hero.preview')}</span>}
           </span>
         </div>

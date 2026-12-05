@@ -584,7 +584,7 @@ export async function apply(ctx: ClientContext): Promise<void> {
   }
   const publicPreferences = await loadAyaPublicPreferences()
   if (ctx.fiber.uid === null) return
-  if (publicPreferences !== undefined) bootstrap = { languages: typeof navigator === 'undefined' ? [] : navigator.languages, preference: publicPreferences.get('locale') }
+  if (publicPreferences !== undefined) bootstrap = { languages: typeof navigator === 'undefined' ? [] : navigator.languages, preference: publicPreferences.get('locale') ?? (publicPreferences.appearance?.defaultLocale === 'auto' ? null : publicPreferences.appearance?.defaultLocale ?? null) }
   const host = publicPreferences === undefined ? ctx.configForms.get<LocaleSettings>(LOCALE_SETTINGS_NAMESPACE) : undefined
   const locale = new LocaleRuntime(ctx, host, bootstrap, publicPreferences)
   for (const [id, label] of [['ja', '日本語'], ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['ru', 'Русский'], ['pt', 'Português']] as const) {
