@@ -9,7 +9,7 @@ on:
       - "packages/core/agent-loop/**"
       - ".github/workflows/aya-native-host-qa.yml"
   push:
-    branches: [aya-public-browser-fix-20261205]
+    branches: [aya-native-public-pilot-20261204, aya-public-browser-fix-20261205]
   workflow_dispatch:
 permissions:
   contents: read
