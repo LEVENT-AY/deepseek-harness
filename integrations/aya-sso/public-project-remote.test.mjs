@@ -36,3 +36,12 @@ test('opt-in first-use bootstrap grants only safe initialization with a fresh em
  assert.deepEqual(bindings({snapshot:empty,bootstrap:true,principal:{...a,expiresAt:now}}),[])
  assert.ok(!bindings({bootstrap:true}).flatMap(b=>b.role.actions).includes('workspace/initializeDefault'))
 })
+
+test('session provisioning grants are opt-in and never grant execution',()=>{
+ const all=bindings({sessionProvision:true})
+ assert.ok(all.some(b=>b.resource.kind==='workspace'&&b.role.actions.includes('session/create')))
+ assert.ok(all.some(b=>b.resource.kind==='global'&&b.role.actions.includes('session/create')))
+ for(const a of ['session/prompt','session/selectModel','session/cancel','directoryPicker/list','workspace/create'])assert.ok(!all.flatMap(b=>b.role.actions).includes(a))
+ assert.deepEqual(bindings({sessionProvision:true,now:now+5}),[])
+ assert.ok(!bindings({sessionProvision:true,snapshot:{...snapshot,projects:[],sessions:[]},bootstrap:true}).flatMap(b=>b.role.actions).includes('session/create'))
+})

@@ -20,6 +20,12 @@ export function defaultPowerRequestId(principal){
  return hex.slice(0,8)+'-'+hex.slice(8,12)+'-4'+hex.slice(13,16)+'-8'+hex.slice(17,20)+'-'+hex.slice(20)
 }
 
+// Only the first blank session is provisioned in this read-only phase.
+export function defaultPowerSessionId(project){
+ const hex=createHash('sha256').update(JSON.stringify(['aya-power-blank-session-v1',project.ownerKind,project.ownerId,project.id])).digest('hex').slice(0,32)
+ return hex.slice(0,8)+'-'+hex.slice(8,12)+'-4'+hex.slice(13,16)+'-8'+hex.slice(17,20)+'-'+hex.slice(20)
+}
+
 export function createPowerProvisionCoordinator({root,registry,env=process.env}){
  const key=env.AYA_HARNESS_POWER_PROVISION_KEY,base=env.AYA_HARNESS_NATIVE_POLICY_URL
  if(env.AYA_HARNESS_POWER_PROVISION_PILOT!=='true'||env.AYA_HARNESS_POWER_READ_PILOT!=='true'||env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT==='true'||base!=='http://aya-native-policy-internal:3100'||! /^[a-f0-9]{64}$/.test(key??'')||key===env.AYA_HARNESS_NATIVE_RUNTIME_KEY||key===env.AYA_HARNESS_SSO_GATE_SECRET||typeof root!=='string'||!isAbsolute(root)||!registry)throw Error('AYA_POWER_PROVISION_CONFIG')

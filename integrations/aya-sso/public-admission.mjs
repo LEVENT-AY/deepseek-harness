@@ -6,7 +6,7 @@ import { publicWorkspaceBindings, ensurePublicWorkspace, publicWorkspacePath } f
 import { createNativePolicyClient, installPublicExecution } from './public-execution.mjs'
 import { installPublicSessionHooks, publicPromptSections } from './public-session-policy.mjs'
 import { projectRemoteBindings } from './public-project-remote.mjs'
-import { createPowerProvisionCoordinator, defaultPowerRequestId } from './public-project-coordinator.mjs'
+import { createPowerProvisionCoordinator, defaultPowerRequestId, defaultPowerSessionId } from './public-project-coordinator.mjs'
 
 export const name = 'aya-public-admission'
 export const inject = ['connection','connection.authentication','remoteAccess','workspaceRegistry',...(process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT==='true'?['llm','tools','systemPrompt']:[])]
@@ -29,6 +29,8 @@ export function apply(ctx) {
   const projectClient=projectRead?createNativePolicyClient():undefined
   const projectBootstrap=process.env.AYA_HARNESS_POWER_BOOTSTRAP_PILOT==='true'
   if(projectBootstrap&&!projectRead)throw Error('AYA_POWER_BOOTSTRAP_CONFIG')
+  const sessionProvision=process.env.AYA_HARNESS_POWER_SESSION_PILOT==='true'
+  if(sessionProvision&&!projectBootstrap)throw Error('AYA_POWER_SESSION_CONFIG')
   const coordinator=projectBootstrap?createPowerProvisionCoordinator({root,registry:ctx.workspaceRegistry}):undefined
   const peers=new Map()
   const idOf=p=>JSON.stringify([p.identityKind,p.subject])
@@ -77,7 +79,7 @@ export function apply(ctx) {
       const entry=peers.get(idOf(principal))
       if(!entry||entry.peer.principal.plan!==principal.plan||entry.peer.signal.aborted)return []
       const workspaces=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
-      if(projectRead)return projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces,bootstrap:projectBootstrap})
+      if(projectRead)return projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces,bootstrap:projectBootstrap,sessionProvision})
       return publicWorkspaceBindings(root,entry.claim,workspaces,Math.floor(Date.now()/1000),execution)
     },
   })
@@ -111,6 +113,47 @@ export function apply(ctx) {
     ctx.remoteAccess.invalidate(principal)
     return workspace
   })
+  if(sessionProvision){
+    const denied=()=>Error('AYA_POWER_SESSION_DENIED')
+    ctx.on('aya-public/session-provision',async(principal,request,create,next)=>{
+      if(principal.kind!=='aya-user')return next()
+      const entry=peers.get(idOf(principal))
+      const live=()=>entry&&peers.get(idOf(principal))===entry&&entry.peer.principal===principal&&!entry.peer.signal.aborted&&entry.claim.expiresAt>Math.floor(Date.now()/1000)&&entry.assertion
+      if(!live()||!request||request.cwd!==undefined||typeof request.workspaceId!=='string'||request.agentPreset!==undefined&&request.agentPreset!=='aya-public-text')throw denied()
+      // Fresh authoritative ownership; never trust the browser's project or path.
+      await entry.projectPending
+      await refreshProject(entry,true)
+      if(!live())throw denied()
+      const snapshot=entry.projectSnapshot
+      const rows=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
+      const grants=projectRemoteBindings({root,principal:entry.claim,snapshot,workspaces:rows})
+      const project=snapshot?.projects.find(p=>p.workspaceId===request.workspaceId&&grants.some(g=>g.resource.kind==='workspace'&&g.resource.id===p.workspaceId))
+      if(!project)throw denied()
+      const sessionId=defaultPowerSessionId(project)
+      // Named reuse only for already authorized sessions. Unnamed retry uses
+      // a stable server-generated ID; multiple new sessions are a later gate.
+      if(request.sessionId!==undefined&&request.sessionId!==sessionId&&!snapshot.sessions.some(s=>s.id===request.sessionId&&s.projectId===project.id&&grants.some(g=>g.resource.kind==='session'&&g.resource.id===s.id)))throw denied()
+      const target=request.sessionId??sessionId
+      if(request.sessionId===sessionId&&!snapshot.sessions.some(s=>s.id===target&&s.projectId===project.id))throw denied()
+      if(rows.some(w=>w.id!==project.workspaceId&&w.sessionIds.includes(target)))throw denied()
+      const known=snapshot.sessions.some(s=>s.id===target&&s.projectId===project.id&&s.state==='active')
+      // Already registered sessions may be reopened without asking native
+      // create to fork a nonblank session. No model or turn capability here.
+      if(known){
+        if(!grants.some(g=>g.resource.kind==='session'&&g.resource.id===target))throw denied()
+        return {sessionId:target,agentPreset:'aya-public-text'}
+      }
+      const created=await create({workspaceId:project.workspaceId,sessionId:target,agentPreset:'aya-public-text'})
+      if(!live()||created.sessionId!==target)throw denied()
+      await coordinator.registerSession({assertion:entry.assertion,project,sessionId:created.sessionId,signal:entry.peer.signal})
+      await entry.projectPending
+      await refreshProject(entry,true)
+      if(!live())throw denied()
+      const current=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
+      if(!projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces:current}).some(g=>g.resource.kind==='session'&&g.resource.id===created.sessionId))throw denied()
+      return created
+    })
+  }
   if(execution){
     const client=createNativePolicyClient()
     const entryFor=principal=>{const entry=peers.get(idOf(principal));return entry?.peer.principal===principal?entry:undefined}

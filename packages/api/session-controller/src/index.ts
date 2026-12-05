@@ -79,6 +79,11 @@ declare module '@deepseek-ai/cordis' {
      * @mode waterfall
      */
     'aya-public/session-create'(principal: Principal, request: SessionCreateRequest, next: () => Promise<{request: SessionCreateRequest; selection: ModelSelection} | undefined>): Promise<{request: SessionCreateRequest; selection: ModelSelection} | undefined>
+    /** Optional metadata-only native provisioning. The deployment must authorize
+     * the request and durably register the committed session before returning it.
+     * Undefined preserves the existing text admission path. @mode waterfall
+     */
+    'aya-public/session-provision'(principal: Principal, request: SessionCreateRequest, create: (request: SessionCreateRequest) => Promise<SessionCreateValue>, next: () => Promise<SessionCreateValue | undefined>): Promise<SessionCreateValue | undefined>
     /** Refresh deployment-owned routes before building the native catalog.
      * @mode waterfall
      */
@@ -303,6 +308,8 @@ export class SessionController extends TypertRemoteService {
   async create(request: SessionCreateRequest): Promise<SessionCreateValue> {
     const principal = principalOf(this.ctx.invocation)
     if (principal === undefined || String(principal.kind) !== 'aya-user') return this.commands.create(request)
+    const provisioned = await this.ctx.waterfall('aya-public/session-provision', principal, request, admitted => this.commands.create(admitted), () => Promise.resolve(undefined))
+    if (provisioned !== undefined) return provisioned
     const admission = await this.ctx.waterfall('aya-public/session-create', principal, request, () => Promise.resolve(undefined))
     if (admission === undefined) throw new RemoteError('gateway/bad-request', 'Public session unavailable', {})
     const created = await this.commands.create(admission.request)
