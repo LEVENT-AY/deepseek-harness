@@ -5,6 +5,7 @@ import { publicWorkspaceBindings, ensurePublicWorkspace, publicWorkspacePath } f
 
 import { createNativePolicyClient, installPublicExecution } from './public-execution.mjs'
 import { installPublicSessionHooks, publicPromptSections } from './public-session-policy.mjs'
+import { projectRemoteBindings } from './public-project-remote.mjs'
 
 export const name = 'aya-public-admission'
 export const inject = ['connection','connection.authentication','remoteAccess','workspaceRegistry',...(process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT==='true'?['llm','tools','systemPrompt']:[])]
@@ -20,14 +21,48 @@ export function apply(ctx) {
   const key=createPublicKey({key:Buffer.from(encoded,'base64'),format:'der',type:'spki'})
   if(key.asymmetricKeyType!=='ed25519') throw Error('AYA_PUBLIC_CONFIG_INVALID')
   const execution=process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT==='true'
+  // The power project pilot is read-only and mutually exclusive with the old
+  // text execution pilot until project worker admission is implemented.
+  const projectRead=process.env.AYA_HARNESS_POWER_READ_PILOT==='true'
+  if(projectRead&&execution)throw Error('AYA_POWER_EXECUTION_NOT_READY')
+  const projectClient=projectRead?createNativePolicyClient():undefined
   const peers=new Map()
   const idOf=p=>JSON.stringify([p.identityKind,p.subject])
   function drop(id,entry){
     if(peers.get(id)!==entry)return
     peers.delete(id)
     clearTimeout(entry.timer)
+    clearTimeout(entry.projectTimer)
+    entry.projectSnapshot=undefined
     ctx.remoteAccess.invalidate(entry.peer.principal)
     void entry.peer.dispose().catch(()=>undefined)
+  }
+  function refreshProject(entry){
+    if(!projectClient||entry.peer.signal.aborted||entry.claim.expiresAt<=Math.floor(Date.now()/1000))return
+    if(entry.projectPending||entry.projectSnapshot?.validUntil>Math.floor(Date.now()/1000)+2)return
+    const claim=entry.claim
+    const id=idOf(claim)
+    const stillCurrent=()=>peers.get(id)===entry&&!entry.peer.signal.aborted&&entry.claim.plan===claim.plan&&entry.claim.expiresAt>Math.floor(Date.now()/1000)
+    entry.projectPending=(async()=>{
+      let snapshot
+      try{
+        const value=await projectClient.projectSnapshot({kind:claim.identityKind,id:claim.subject},entry.peer.signal)
+        const now=Math.floor(Date.now()/1000)
+        if(value?.ownerKind===claim.identityKind&&value.ownerId===claim.subject&&value.plan===claim.plan&&Number.isSafeInteger(value.validUntil)&&value.validUntil>now&&value.validUntil<=now+5&&Array.isArray(value.projects)&&value.projects.length<=100&&Array.isArray(value.sessions)&&value.sessions.length<=1000&&Array.isArray(value.artifacts)&&value.artifacts.length===0)snapshot=value
+      }catch{/* no stale fallback on lookup failure */}
+      if(!stillCurrent())return
+      clearTimeout(entry.projectTimer)
+      entry.projectSnapshot=snapshot
+      if(snapshot){
+        entry.projectTimer=setTimeout(()=>{
+          if(entry.projectSnapshot!==snapshot)return
+          entry.projectSnapshot=undefined
+          ctx.remoteAccess.invalidate(entry.peer.principal)
+        },Math.max(0,snapshot.validUntil*1000-Date.now()))
+        entry.projectTimer.unref()
+      }
+      ctx.remoteAccess.invalidate(entry.peer.principal)
+    })().catch(()=>{if(stillCurrent()){entry.projectSnapshot=undefined;ctx.remoteAccess.invalidate(entry.peer.principal)}}).finally(()=>{entry.projectPending=undefined})
   }
   ctx.effect(()=>()=>{for(const [id,entry] of peers)drop(id,entry)},'aya-public: peer lifetime')
   ctx.remoteAccess.registerPolicy('aya-user',{
@@ -35,6 +70,7 @@ export function apply(ctx) {
       const entry=peers.get(idOf(principal))
       if(!entry||entry.peer.principal.plan!==principal.plan||entry.peer.signal.aborted)return []
       const workspaces=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
+      if(projectRead)return projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces})
       return publicWorkspaceBindings(root,entry.claim,workspaces,Math.floor(Date.now()/1000),execution)
     },
   })
@@ -42,6 +78,7 @@ export function apply(ctx) {
     if(principal.kind!=='aya-user')return next()
     const entry=peers.get(idOf(principal))
     if(!entry||entry.peer.principal!==principal||entry.peer.signal.aborted||entry.claim.expiresAt<=Math.floor(Date.now()/1000))return undefined
+    if(projectRead)return undefined // only trusted project provisioning, never legacy default creation
     const workspace=await ensurePublicWorkspace(root,principal,ctx.workspaceRegistry,signal)
     if(entry.peer.signal.aborted||peers.get(idOf(principal))!==entry)return undefined
     ctx.remoteAccess.invalidate(principal)
@@ -109,7 +146,7 @@ export function apply(ctx) {
       table.push({kind:'script',placement:'body',text:
         "(function(){let busy=false,stopped=false,timer;const nonce="+nonce+
         ";function stop(){stopped=true;clearTimeout(timer);const b=document.createElement('button');b.textContent='Reconnect AYA SOFIA';b.style.cssText='position:fixed;z-index:2147483647;bottom:12px;right:12px;padding:12px;background:#fff;color:#111;border:1px solid #777;border-radius:8px';b.onclick=function(){location.reload()};document.body.append(b)}"+
-        "async function refresh(){if(stopped||busy)return;busy=true;clearTimeout(timer);try{const r=await fetch('/aya-public-harness/_aya_lease_v1',{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'manual',headers:{'X-AYA-Page-Lease':nonce},signal:AbortSignal.timeout(5000)});if(r.status===401||r.status===403||r.status===409||r.type==='opaqueredirect'){stop();return}if(r.status!==204)throw Error('lease unavailable')}catch{}finally{busy=false;if(!stopped)timer=setTimeout(refresh,8000)}}"+
+        "async function refresh(){if(stopped||busy)return;busy=true;clearTimeout(timer);try{const r=await fetch('/aya-public-harness/_aya_lease_v1',{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'manual',headers:{'X-AYA-Page-Lease':nonce},signal:AbortSignal.timeout(5000)});if(r.status===401||r.status===403||r.status===409||r.type==='opaqueredirect'){stop();return}if(r.status!==204)throw Error('lease unavailable')}catch{}finally{busy=false;if(!stopped)timer=setTimeout(refresh,"+(projectRead?2000:8000)+")}}"+
         "document.addEventListener('visibilitychange',function(){if(!document.hidden)refresh()});window.addEventListener('online',refresh);refresh()})()"
       })
     })
@@ -152,6 +189,7 @@ export function apply(ctx) {
       const current=entry
       entry.timer=setTimeout(()=>drop(id,current),Math.max(0,entry.claim.expiresAt*1000-Date.now()))
       entry.timer.unref()
+      if(projectRead)refreshProject(entry)
       return entry.peer
     },
   })
