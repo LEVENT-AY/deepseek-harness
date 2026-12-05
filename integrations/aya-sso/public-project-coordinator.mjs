@@ -67,5 +67,19 @@ export function createPowerProvisionCoordinator({root,registry,env=process.env})
   if(!exact(final,'ok,project')||!exact(project,'id,ownerId,ownerKind,state,workspaceId')||!owns(project,p)||project.id!==result.projectId||project.workspaceId!==result.workspaceId||project.state!=='active')throw invalid()
   signal?.throwIfAborted();verify(assertion)
   return {...project}
+ },async registerSession({assertion,project,sessionId,signal}){
+  if(env.AYA_HARNESS_POWER_SESSION_PILOT!=='true')throw Error('AYA_POWER_SESSION_DISABLED')
+  const p=verify(assertion)
+  if(!exact(project,'id,ownerId,ownerKind,state,workspaceId')||!owns(project,p)||project.state!=='active'||!uuid.test(project.id)||!nativeId.test(project.workspaceId)||typeof sessionId!=='string'||!nativeId.test(sessionId))throw invalid()
+  await checkActive(p,project)
+  const rows=registry.list()
+  const members=rows.filter(w=>Array.isArray(w.sessionIds)&&w.sessionIds.includes(sessionId))
+  if(members.length!==1||members[0].id!==project.workspaceId)throw invalid()
+  signal?.throwIfAborted()
+  const response=await post(assertion,{action:'registerSession',projectId:project.id,workspaceId:project.workspaceId,sessionId},signal)
+  const s=response.session
+  if(!exact(response,'ok,session')||!exact(s,'id,projectId,state,workspaceId')||s.id!==sessionId||s.projectId!==project.id||s.workspaceId!==project.workspaceId||s.state!=='active')throw invalid()
+  signal?.throwIfAborted();verify(assertion)
+  return {...s}
  }})
 }
