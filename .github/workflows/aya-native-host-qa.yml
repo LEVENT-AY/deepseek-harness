@@ -250,9 +250,19 @@ jobs:
                   const geometry=await header.evaluate(el=>({height:el.getBoundingClientRect().height,overflow:el.scrollWidth>el.clientWidth+1}))
                   assert.ok(geometry.height<=64 && !geometry.overflow,JSON.stringify(geometry))
                   await model.click()
-                  await page.locator('[data-model-menu]').waitFor({state:'visible'})
-                  await page.keyboard.press('Escape')
-                  await page.locator('[data-model-menu]').waitFor({state:'hidden'})
+                  const menu=page.locator('[data-model-menu]')
+                  await menu.waitFor({state:'visible'})
+                  // The native picker can enter the model pane on first catalog load.
+                  // Escape backs out to the root before closing that pane.
+                  for(let n=0;n<2&&await menu.isVisible();n++){
+                    const pane=await menu.getAttribute('data-model-pane')
+                    await model.press('Escape')
+                    await page.waitForFunction(previous=>{
+                      const current=document.querySelector('[data-model-menu]')
+                      return current===null || current.getAttribute('data-model-pane')!==previous
+                    },pane,{timeout:3000})
+                  }
+                  await menu.waitFor({state:'hidden',timeout:3000})
                   await account.click()
                   await header.getByRole('link',{name:'Log in',exact:true}).waitFor({state:'visible'})
                   assert.equal(await header.getByRole('link',{name:'Log in',exact:true}).getAttribute('href'),'/login?callbackUrl=%2Faya-native-entry')

@@ -316,6 +316,7 @@ export function ModelSelect(
     if (event.nativeEvent.isComposing) return
     if (event.key === 'Escape' && open) {
       event.preventDefault()
+      if (placement === 'header') event.stopPropagation()
       // Escape backs out of a drilled pane first, then closes.
       if (pane.kind === 'detail' || (pane.kind !== 'root' && currentChoice !== undefined)) back(pane)
       else close(true)
@@ -539,6 +540,7 @@ export function ModelSelect(
         <MenuSurface
           ref={menuRef}
           data-model-menu=""
+          data-model-pane={pane.kind}
           tabIndex={pane.kind === 'detail' ? -1 : undefined}
           id={`${id}-menu`}
           className={clsx(css.menu, placement === 'header' && css.headerMenu, (pane.kind === 'root' || pane.kind === 'detail') && css.settingsMenu)}

@@ -28,7 +28,7 @@ export function ConversationHeader({ sessionId, useSession, useConversation, ren
         ? <div className={css.titleRow} />
         : renderSlot('conversation.session.header', { hideChrome: blank, ...(compact ? { compact: true } : {}) })}
       {compact && <div className={css.ayaModelSeat} data-aya-header-model="" />}
-      {compact && <AyaPublicAccount running={session?.running ?? false} locale={ayaLocale} />}
+      {compact && <AyaPublicAccount running={session?.running ?? false} {...(ayaLocale === undefined ? {} : { locale: ayaLocale })} />}
     </header>
   )
 }
