@@ -28,6 +28,8 @@ import {
 import type { LanguageRowInjected } from './LanguageRow.tsx'
 import { LanguageRow } from './LanguageRow.tsx'
 import { createLanguageRowStore } from './settings-store.ts'
+import { loadAyaPublicPreferences, type AyaPublicPreferences } from './aya-public-preferences.ts'
+export type { AyaPublicPreferences } from './aya-public-preferences.ts'
 
 export type { LanguageRowComponentProps, LanguageRowInjected } from './LanguageRow.tsx'
 export type { LanguageOptionRow, LanguageRowState } from './settings-store.ts'
@@ -184,7 +186,7 @@ export class LocaleRuntime {
    * absent compositions (standalone dictionary registries) stay process-local.
    * @param bootstrap - native initialization; absent in ordinary browsers.
    */
-  constructor(ctx: ClientContext, host?: ConfigForm<LocaleSettings>, private readonly bootstrap?: LocaleBootstrap) {
+  constructor(ctx: ClientContext, host?: ConfigForm<LocaleSettings>, private readonly bootstrap?: LocaleBootstrap, readonly publicPreferences?: AyaPublicPreferences) {
     this.ctx = ctx
     this.host = host
     for (const locale of BUILT_IN_LOCALES) this.catalog.set(localeKey(locale.id), locale)
@@ -258,7 +260,8 @@ export class LocaleRuntime {
     if (match === undefined) throw new Error(`locale "${id}" is not registered`)
     this.preference = match.id
     if (this.snapshot.active !== match.id) this.publish(match.id, true)
-    void this.host?.set(LOCALE_PREFERENCE_FIELD, match.id)
+    if (this.publicPreferences !== undefined) this.publicPreferences.set('locale', match.id)
+    else void this.host?.set(LOCALE_PREFERENCE_FIELD, match.id)
   }
 
   /**
@@ -578,10 +581,17 @@ export async function apply(ctx: ClientContext): Promise<void> {
     if (ctx.fiber.uid === null) return
     bootstrap = parseLocaleBootstrap(value)
   }
-  const host = ctx.configForms.get<LocaleSettings>(LOCALE_SETTINGS_NAMESPACE)
-  const locale = new LocaleRuntime(ctx, host, bootstrap)
+  const publicPreferences = await loadAyaPublicPreferences()
+  if (ctx.fiber.uid === null) return
+  if (publicPreferences !== undefined) bootstrap = { languages: typeof navigator === 'undefined' ? [] : navigator.languages, preference: publicPreferences.get('locale') }
+  const host = publicPreferences === undefined ? ctx.configForms.get<LocaleSettings>(LOCALE_SETTINGS_NAMESPACE) : undefined
+  const locale = new LocaleRuntime(ctx, host, bootstrap, publicPreferences)
   for (const [id, label] of [['ja', '日本語'], ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['ru', 'Русский'], ['pt', 'Português']] as const) {
     ctx.effect(() => locale.addLanguage({ id, label, fallback: 'en' }), `locale: ${id} language`)
+  }
+  if (publicPreferences !== undefined) {
+    ctx.effect(() => locale.addLanguage({ id: 'ar', label: 'العربية', fallback: 'en' }), 'locale: Arabic')
+    ctx.effect(() => locale.addLanguage({ id: 'tr', label: 'Türkçe', fallback: 'en' }), 'locale: Turkish')
   }
   ctx.effect(() => locale.register(COMMON_NS, { zh, en, ja, es, fr, de, ru, pt }), 'locale: common dictionaries')
   ctx.effect(() => locale.register(SETTINGS_NS, { zh: settingsZh, en: settingsEn, ja: settingsJa, es: settingsEs, fr: settingsFr, de: settingsDe, ru: settingsRu, pt: settingsPt }), 'locale: settings dictionaries')
@@ -599,6 +609,7 @@ export async function apply(ctx: ClientContext): Promise<void> {
   const sync = (): void => {
     const snapshot = locale.getSnapshot()
     syncDocumentLanguage(snapshot)
+    if (publicPreferences !== undefined && typeof document !== 'undefined') document.documentElement.dir = snapshot.active === 'ar' ? 'rtl' : 'ltr'
     bound?.sync(
       snapshot.active,
       snapshot.locales.map(l => ({ id: l.id, label: l.label })),

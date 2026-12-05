@@ -16,7 +16,7 @@ import type { NormalizedBinding } from '@deepseek-ai/dsh-client-shortcuts/protoc
 // goes through the service, never a value import (client bundle purity gate).
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
-import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type { AyaPublicPreferences } from '@deepseek-ai/dsh-client-locale/client'
 // Type-only: pulls the SlotRegistry service merge (ctx.slots).
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { AppearanceRowInjected } from './AppearanceRow.tsx'
@@ -197,7 +197,7 @@ const BUILTIN_INSPECT_TOKENS: readonly ThemeTokenInspection[] = Object.freeze([
  */
 export class ThemeRuntime {
   private readonly ctx: ClientContext
-  private readonly host: ConfigForm<ThemeSettings>
+  private readonly host: ConfigForm<ThemeSettings> | undefined
   private themes: ThemeDefinition[] = [...BUILTIN_THEMES]
   private preference: ThemePreference
   private fontSizes: FontSizes = bootstrapFontSizes()
@@ -216,10 +216,21 @@ export class ThemeRuntime {
    * media-query and scope listeners are released through ctx.effect on dispose).
    * @param host - durable preference scope owned by the same plugin.
    */
-  constructor(ctx: ClientContext, host: ConfigForm<ThemeSettings>) {
+  constructor(ctx: ClientContext, host?: ConfigForm<ThemeSettings>, private readonly publicPreferences?: AyaPublicPreferences) {
     this.ctx = ctx
     this.host = host
-    this.preference = bootstrapPreference()
+    const saved = publicPreferences?.get('theme')
+    this.preference = publicPreferences === undefined ? bootstrapPreference() : saved !== null && saved !== undefined && isThemePreference(saved) ? saved : DEFAULT_PREFERENCE
+    if (publicPreferences !== undefined) {
+      const sizes = { ...DEFAULT_FONT_SIZES }, families = { text: '', code: '', terminal: '' }
+      for (const role of FONT_ROLES) {
+        const size = Number(publicPreferences.get('fontSize.' + role))
+        if (isFontSize(role, size)) sizes[role] = size
+        families[role] = normalizeFontFamily(publicPreferences.get('fontFamily.' + role) ?? '')
+      }
+      this.fontSizes = Object.freeze(sizes)
+      this.fontFamilies = Object.freeze(families)
+    }
     // Non-browser runs (node e2e booting the client tree) have no matchMedia.
     this.media = typeof matchMedia === 'undefined' ? undefined : matchMedia('(prefers-color-scheme: dark)')
     this.snapshot = this.buildSnapshot()
@@ -234,8 +245,10 @@ export class ThemeRuntime {
         return () => { media.removeEventListener('change', onChange) }
       }, 'ui-theme: prefers-color-scheme listener')
     }
-    ctx.effect(() => host.subscribe(() => { this.adopt() }), 'ui-theme: settings scope adoption')
-    this.adopt()
+    if (host !== undefined) {
+      ctx.effect(() => host.subscribe(() => { this.adopt() }), 'ui-theme: settings scope adoption')
+      this.adopt()
+    }
     installFontSizeShortcuts(ctx, (delta) => { this.adjustFontSizes(delta) })
   }
 
@@ -278,7 +291,10 @@ export class ThemeRuntime {
     }
     if (this.preference === id) return
     this.preference = id as ThemePreference
-    if (isThemePreference(id)) this.write(() => this.host.set(THEME_PREFERENCE_FIELD, id))
+    if (isThemePreference(id)) {
+      if (this.publicPreferences !== undefined) this.publicPreferences.set('theme', id)
+      else if (this.host !== undefined) this.write(() => this.host!.set(THEME_PREFERENCE_FIELD, id))
+    }
     this.publish()
   }
 
@@ -293,7 +309,8 @@ export class ThemeRuntime {
     if (!isFontSize(role, px)) throw new Error(`${role} font size ${px} is outside ${spec.min}..${spec.max}`)
     if (this.fontSizes[role] === px) return
     this.fontSizes = Object.freeze({ ...this.fontSizes, [role]: px })
-    this.write(() => this.host.set(spec.field, px))
+    if (this.publicPreferences !== undefined) this.publicPreferences.set('fontSize.' + role, String(px))
+    else if (this.host !== undefined) this.write(() => this.host!.set(spec.field, px))
     this.publish()
   }
 
@@ -315,7 +332,9 @@ export class ThemeRuntime {
     const ops = Object.entries(fields).map(([field, value]) => ({ op: 'set' as const, path: [field], value }))
     if (ops.length === 0) return
     this.fontSizes = Object.freeze(fontSizes)
-    this.write(() => this.host.mutate(ops))
+    if (this.publicPreferences !== undefined) {
+      for (const role of FONT_ROLES) this.publicPreferences.set('fontSize.' + role, String(fontSizes[role]))
+    } else if (this.host !== undefined) this.write(() => this.host!.mutate(ops))
     this.publish()
   }
 
@@ -330,7 +349,8 @@ export class ThemeRuntime {
     const list = normalizeFontFamily(value)
     if (this.fontFamilies[role] === list) return
     this.fontFamilies = Object.freeze({ ...this.fontFamilies, [role]: list })
-    this.write(() => this.host.set(FONT_FAMILY_FIELDS[role], list))
+    if (this.publicPreferences !== undefined) this.publicPreferences.set('fontFamily.' + role, list)
+    else if (this.host !== undefined) this.write(() => this.host!.set(FONT_FAMILY_FIELDS[role], list))
     this.publish()
   }
 
@@ -346,7 +366,7 @@ export class ThemeRuntime {
   /** Adopt the scope's accepted durable preference without writing it back. */
   private adopt(): void {
     if (this.pendingWrites > 0) return
-    const section = this.host.getSnapshot().value
+    const section = this.host?.getSnapshot().value
     if (section === undefined) return
     const fontFamilies = durableFontFamilies(section)
     const fontSizes = sectionFontSizes(section)
@@ -622,8 +642,9 @@ export const inject = ['slots', 'locale', 'remote', 'configForms']
 export function apply(ctx: ClientContext): void {
   installThemeStyles(ctx)
   ctx.effect(() => ctx.locale.register(SETTINGS_NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-theme: settings row dictionaries')
-  const host = ctx.configForms.get<ThemeSettings>(THEME_SETTINGS_NAMESPACE)
-  const theme = new ThemeRuntime(ctx, host)
+  const preferences = ctx.locale.publicPreferences
+  const host = preferences === undefined ? ctx.configForms.get<ThemeSettings>(THEME_SETTINGS_NAMESPACE) : undefined
+  const theme = new ThemeRuntime(ctx, host, preferences)
   // Published before the service, so a plugin that injects `theme` always finds `useTheme`.
   ctx.slots.provideRoot({
     hooks: {

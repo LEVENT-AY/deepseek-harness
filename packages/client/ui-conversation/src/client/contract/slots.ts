@@ -1,5 +1,6 @@
 /** Target-neutral Conversation slot declarations and composed component props. */
 import type { ReactNode, RefObject } from 'react'
+import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload/client'
@@ -234,7 +235,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
       owner: { view?: string }
     }
     /** Resident navigation container, including when no Session is selected. */
-    'conversation.header': { kind: 'single'; scope: 'session-maybe' }
+    'conversation.header': { kind: 'single'; scope: 'session-maybe'; inject: ConversationHeaderInjected }
     /** Strict per-Session title, actions, and View navigation. */
     'conversation.session.header': {
       kind: 'single'
@@ -774,9 +775,14 @@ export type ConversationSessionSlotProps =
   & InjectFace<ConversationSessionInjected>
 
 /** Full props of the resident navigation header. */
+export interface ConversationHeaderInjected {
+  ayaLocale?: Pick<LocaleRuntime, 'getSnapshot' | 'subscribe' | 'setLocale'>
+}
+
 export type ConversationHeaderProps =
   PropsRuntime<'conversation.header'>
   & PropsRenderSlots<'conversation.header.leading' | 'conversation.session.header'>
+  & InjectFace<ConversationHeaderInjected>
 
 /** Full props of the strict Session header. */
 export type ConversationSessionHeaderSlotProps =

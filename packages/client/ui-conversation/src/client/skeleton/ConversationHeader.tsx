@@ -11,7 +11,7 @@ import { AyaPublicAccount } from './AyaPublicAccount.tsx'
  * @param props - Optional Session sources and authorized header slots.
  * @returns The persistent header with any selected Session's title and views.
  */
-export function ConversationHeader({ sessionId, useSession, useConversation, renderSlot }: ConversationHeaderProps) {
+export function ConversationHeader({ sessionId, useSession, useConversation, renderSlot, ayaLocale }: ConversationHeaderProps) {
   const session = useSession(s => s)
   const conversation = useConversation(s => s)
   const blank = session === undefined || conversation === undefined
@@ -28,7 +28,7 @@ export function ConversationHeader({ sessionId, useSession, useConversation, ren
         ? <div className={css.titleRow} />
         : renderSlot('conversation.session.header', { hideChrome: blank, ...(compact ? { compact: true } : {}) })}
       {compact && <div className={css.ayaModelSeat} data-aya-header-model="" />}
-      {compact && <AyaPublicAccount running={session?.running ?? false} />}
+      {compact && <AyaPublicAccount running={session?.running ?? false} locale={ayaLocale} />}
     </header>
   )
 }

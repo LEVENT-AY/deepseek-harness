@@ -449,6 +449,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
       'conversation.header.leading': { kind: 'single', scope: 'root' },
       'conversation.session.header': { kind: 'single', scope: 'session' },
     },
+    inject: () => ({ ayaLocale: ctx.locale }),
   }, ConversationHeader)
 
   const registerSessionHeader = () => slots.register({
