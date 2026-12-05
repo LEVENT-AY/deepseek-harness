@@ -140,7 +140,10 @@ export function apply(ctx) {
       if(!entry){
         if(peers.size>=128)return undefined
         const principal=Object.freeze({kind:'aya-user',identityKind:claim.identityKind,subject:claim.subject,plan:claim.plan})
-        entry={peer:ctx.connection.createPeer({principal,interactions:'none'}),claim,timer:undefined,nonce:randomBytes(16).toString('hex')}
+        // The native browser needs the gateway readiness stream. The gateway's
+        // independent owner check forbids non-owner waterfall answers; broadcasts
+        // still require event-specific resource grants (none are added here).
+        entry={peer:ctx.connection.createPeer({principal,interactions:'answer'}),claim,timer:undefined,nonce:randomBytes(16).toString('hex')}
         peers.set(id,entry)
       }
       // Older still-valid requests may not shorten an existing lease.

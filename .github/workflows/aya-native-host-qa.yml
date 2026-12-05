@@ -8,6 +8,8 @@ on:
       - "packages/api/workspace-controller/**"
       - "packages/core/agent-loop/**"
       - ".github/workflows/aya-native-host-qa.yml"
+  push:
+    branches: [aya-public-browser-fix-20261205]
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,6 +36,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build actual CLI, native Host and Web client
         run: pnpm run build --serial
+      - name: Verify public admission fixture and native non-owner event isolation
+        run: |
+          node integrations/aya-sso/public-admission.test.mjs
+          pnpm exec vitest run packages/api/gateway/tests/gateway-access.host.spec.ts
+      - name: Install Chromium for real guest browser smoke
+        run: pnpm --filter @deepseek-ai/dsh-web-frontend exec playwright install --with-deps chromium
       - name: Boot isolated public profile and check actual HTTP admission
         shell: bash
         run: |
@@ -46,6 +54,7 @@ jobs:
           import { tmpdir } from 'node:os'
           import { join, resolve } from 'node:path'
           import { spawn } from 'node:child_process'
+          import { createRequire } from 'node:module'
           import { setTimeout as sleep } from 'node:timers/promises'
           const temp = await mkdtemp(join(tmpdir(),'aya-host-qa-'))
           const { privateKey, publicKey } = generateKeyPairSync('ed25519')
@@ -142,6 +151,20 @@ jobs:
             assert.equal((await request('/',token('account','test-admin','ADMIN'))).status,401)
             assert.equal((await request('/?token=not-an-owner-token')).status,401)
             console.log('NATIVE_HOST_HTTP_ADMISSION=PASS')
+            // Never pre-create this guest's workspace through RPC: exercise real browser startup.
+            const { chromium } = createRequire(resolve('apps/web/package.json'))('playwright')
+            const browser = await chromium.launch({headless:true})
+            try {
+              const browserGuest='c'.repeat(48)
+              const context=await browser.newContext({locale:'en-US',extraHTTPHeaders:{'X-AYA-Harness-Assertion':token('guest',browserGuest,'GUEST')}})
+              const page=await context.newPage()
+              await page.goto(origin+'/',{waitUntil:'domcontentloaded',timeout:15000})
+              await page.locator('[data-composer-input][contenteditable=true]').waitFor({state:'visible',timeout:20000})
+              assert.equal(await page.getByText('Select Workspace Directory',{exact:true}).count(),0)
+              assert.equal(await page.getByRole('menuitem',{name:'Add workspace…',exact:true}).count(),0)
+              assert.equal(quota.has(browserGuest),false)
+              console.log('NATIVE_HOST_REAL_GUEST_COMPOSER=PASS')
+            } finally { await browser.close() }
             async function rpc(method, assertion, args={}){
               const rpcId=randomBytes(12).toString('hex')
               const res=await fetch(origin+'/api/'+method,{method:'POST',signal:AbortSignal.timeout(8000),headers:{'Content-Type':'application/json','X-AYA-Harness-Assertion':assertion},body:JSON.stringify({type:'client-request',rpcId,method,payload:{args}})})

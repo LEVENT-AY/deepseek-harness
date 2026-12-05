@@ -2,6 +2,9 @@
 # Never apply to the existing owner instance. Requires a distinct DSH_HOME.
 - id: authentication-token
   disabled: true
+# Native desktop application opening is not a public text-chat capability.
+- id: ui-open-in-app
+  disabled: true
 - id: preset-standard
   disabled: true
 - id: preset-ptc
