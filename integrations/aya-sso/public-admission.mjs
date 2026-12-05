@@ -1,4 +1,4 @@
-import { createPublicKey } from 'node:crypto'
+import { createPublicKey, randomBytes } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { verifyPublicAssertion } from './public-assertion.mjs'
 import { publicWorkspaceBindings, ensurePublicWorkspace, publicWorkspacePath } from './public-workspace-policy.mjs'
@@ -77,6 +77,53 @@ export function apply(ctx) {
       return policy.maxOutputTokens
     })
   }
+  // Keep the original 30-second signed assertion verification. A foreground
+  // page renews its Peer using fresh proxy admission; each upgraded socket
+  // independently expires at its own signed assertion, even if another tab
+  // continues to renew the same identity. Native reconnect then re-authenticates.
+  ctx.inject(['webServer'], webCtx=>{
+    const path='/_aya_lease_v1'
+    const sockets=new Map()
+    const dispose=webCtx.webServer.register({
+      kind:'exact',path,auth:'required',handler(req,res,peer){
+        const principal=peer?.principal
+        const entry=principal?.kind==='aya-user'?peers.get(idOf(principal)):undefined
+        const nonce=req.headers['x-aya-page-lease']
+        const ok=req.method==='GET'&&entry?.peer===peer&&!peer?.signal.aborted&&
+          typeof nonce==='string'&&nonce===entry?.nonce
+        res.writeHead(ok?204:req.method!=='GET'?405:409,{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+        res.end()
+      }
+    })
+    webCtx.effect(()=>()=>{
+      dispose()
+      for(const [socket,timer] of sockets){clearTimeout(timer);socket.destroy()}
+      sockets.clear()
+    },'aya-public: lease route and sockets')
+    webCtx.on('webserver/index-inject',(table,peer)=>{
+      const principal=peer?.principal
+      if(principal?.kind!=='aya-user')return
+      const entry=peers.get(idOf(principal))
+      if(entry?.peer!==peer)return
+      const nonce=JSON.stringify(entry.nonce)
+      table.push({kind:'script',placement:'body',text:
+        "(function(){let busy=false,stopped=false,timer;const nonce="+nonce+
+        ";function stop(){stopped=true;clearTimeout(timer);const b=document.createElement('button');b.textContent='Reconnect AYA SOFIA';b.style.cssText='position:fixed;z-index:2147483647;bottom:12px;right:12px;padding:12px;background:#fff;color:#111;border:1px solid #777;border-radius:8px';b.onclick=function(){location.reload()};document.body.append(b)}"+
+        "async function refresh(){if(stopped||busy)return;busy=true;clearTimeout(timer);try{const r=await fetch('/aya-public-harness/_aya_lease_v1',{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'manual',headers:{'X-AYA-Page-Lease':nonce},signal:AbortSignal.timeout(5000)});if(r.status===401||r.status===403||r.status===409||r.type==='opaqueredirect'){stop();return}if(r.status!==204)throw Error('lease unavailable')}catch{}finally{busy=false;if(!stopped)timer=setTimeout(refresh,8000)}}"+
+        "document.addEventListener('visibilitychange',function(){if(!document.hidden)refresh()});window.addEventListener('online',refresh);refresh()})()"
+      })
+    })
+    webCtx.on('webserver/upgrade',async(req,socket,head,peer,next)=>{
+      if(peer?.principal?.kind!=='aya-user')return next()
+      const claim=verifyPublicAssertion(req.headers['x-aya-harness-assertion'],key)
+      if(!claim||idOf(claim)!==idOf(peer.principal)||claim.plan!==peer.principal.plan){socket.destroy();return}
+      const timer=setTimeout(()=>socket.destroy(),Math.max(0,claim.expiresAt*1000-Date.now()))
+      timer.unref()
+      sockets.set(socket,timer)
+      socket.once('close',()=>{clearTimeout(timer);sockets.delete(socket)})
+      try{await next()}catch{socket.destroy()}
+    })
+  })
   ctx.connection.authentication.register({
     authenticate(request){
       if(request.signal?.aborted||request.socket?.destroyed)return undefined
@@ -93,7 +140,7 @@ export function apply(ctx) {
       if(!entry){
         if(peers.size>=128)return undefined
         const principal=Object.freeze({kind:'aya-user',identityKind:claim.identityKind,subject:claim.subject,plan:claim.plan})
-        entry={peer:ctx.connection.createPeer({principal,interactions:'none'}),claim,timer:undefined}
+        entry={peer:ctx.connection.createPeer({principal,interactions:'none'}),claim,timer:undefined,nonce:randomBytes(16).toString('hex')}
         peers.set(id,entry)
       }
       // Older still-valid requests may not shorten an existing lease.
