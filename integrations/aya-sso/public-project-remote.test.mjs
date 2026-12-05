@@ -55,3 +55,12 @@ test('V28 model metadata and selection only: no execution or tools',()=>{
  assert.ok(!bindings({projectModels:true}).flatMap(b=>b.role.actions).includes('session/selectModel'))
  assert.deepEqual(bindings({sessionProvision:true,projectModels:true,now:now+5}),[])
 })
+
+test('POWER ENGINE text grants remain session scoped and opt-in',()=>{
+ const active=bindings({sessionProvision:true,projectModels:true,projectText:true})
+ assert.ok(active.some(b=>b.resource.kind==='session'&&b.role.actions.includes('session/prompt')&&b.role.actions.includes('session/cancel')))
+ assert.ok(active.every(b=>b.resource.kind==='session'||!b.role.actions.includes('session/prompt')))
+ assert.ok(!active.flatMap(b=>b.role.actions).some(a=>['terminal/run','workspace/create','session/attachment','directoryPicker/list'].includes(a)))
+ assert.ok(!bindings({sessionProvision:true,projectText:true}).flatMap(b=>b.role.actions).includes('session/prompt'))
+ assert.deepEqual(bindings({sessionProvision:true,projectModels:true,projectText:true,now:now+5}),[])
+})

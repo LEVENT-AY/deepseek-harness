@@ -4,7 +4,7 @@ import { verifyPublicAssertion } from './public-assertion.mjs'
 import { publicWorkspaceBindings, ensurePublicWorkspace, publicWorkspacePath } from './public-workspace-policy.mjs'
 
 import { createNativePolicyClient, installPublicExecution, registerPublicRelayAdapter } from './public-execution.mjs'
-import { installPublicSessionHooks, publicPromptSections, publicCatalog, allowedSelection } from './public-session-policy.mjs'
+import { installPublicSessionHooks, publicPromptSections, publicCatalog, allowedSelection, publicTextPrompt } from './public-session-policy.mjs'
 import { projectRemoteBindings } from './public-project-remote.mjs'
 import { createPowerProvisionCoordinator, defaultPowerRequestId, defaultPowerSessionId, createPowerSessionQueue } from './public-project-coordinator.mjs'
 
@@ -33,6 +33,8 @@ export function apply(ctx) {
   if(sessionProvision&&!projectBootstrap)throw Error('AYA_POWER_SESSION_CONFIG')
   const projectModels=process.env.AYA_HARNESS_POWER_MODEL_PILOT==='true'
   if(projectModels&&(!sessionProvision||!projectClient?.relay))throw Error('AYA_POWER_MODEL_CONFIG')
+  const projectText=process.env.AYA_HARNESS_POWER_TEXT_PILOT==='true'
+  if(projectText&&!projectModels)throw Error('AYA_POWER_TEXT_CONFIG')
   const coordinator=projectBootstrap?createPowerProvisionCoordinator({root,registry:ctx.workspaceRegistry}):undefined
   const peers=new Map()
   const idOf=p=>JSON.stringify([p.identityKind,p.subject])
@@ -81,7 +83,7 @@ export function apply(ctx) {
       const entry=peers.get(idOf(principal))
       if(!entry||entry.peer.principal.plan!==principal.plan||entry.peer.signal.aborted)return []
       const workspaces=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
-      if(projectRead)return projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces,bootstrap:projectBootstrap,sessionProvision,projectModels})
+      if(projectRead)return projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces,bootstrap:projectBootstrap,sessionProvision,projectModels,projectText})
       return publicWorkspaceBindings(root,entry.claim,workspaces,Math.floor(Date.now()/1000),execution)
     },
   })
@@ -162,9 +164,24 @@ export function apply(ctx) {
   }
   if(projectModels){
     // Catalog-only phase: even internal agent calls may not dispatch a turn.
-    ctx.tools.guard(()=> 'AYA_POWER_EXECUTION_NOT_READY')
-    ctx.on('llm/stream',async function*(){throw Error('AYA_POWER_EXECUTION_NOT_READY')})
-    const registry=registerPublicRelayAdapter(ctx,projectClient.relay)
+    if(!projectText){
+      ctx.tools.guard(()=> 'AYA_POWER_EXECUTION_NOT_READY')
+      ctx.on('llm/stream',async function*(){throw Error('AYA_POWER_EXECUTION_NOT_READY')})
+    }
+    async function resolveProjectIdentity(sessionId){
+      if(typeof sessionId!=='string'||!sessionId)return undefined
+      const owners=[]
+      for(const entry of peers.values()){
+        if(!entry.projectSnapshot?.sessions.some(s=>s.id===sessionId))continue
+        try{
+          await authorize(entry.peer.principal,sessionId)
+          const s=entry.projectSnapshot?.sessions.find(s=>s.id===sessionId&&s.state==='active')
+          if(s)owners.push({kind:entry.claim.identityKind,id:entry.claim.subject,clientIp:entry.clientIp,plan:entry.claim.plan,projectScope:{projectId:s.projectId,workspaceId:s.workspaceId,sessionId:s.id}})
+        }catch{/* no stale fallback */}
+      }
+      return owners.length===1?owners[0]:undefined
+    }
+    const registry=projectText?installPublicExecution(ctx,resolveProjectIdentity,projectClient,{projectText:true}):registerPublicRelayAdapter(ctx,projectClient.relay)
     const denied=()=>Error('AYA_POWER_MODEL_DENIED')
     async function authorize(principal,sessionId){
       const entry=peers.get(idOf(principal))
@@ -199,6 +216,33 @@ export function apply(ctx) {
       if(!await ctx.llm.isModelInCatalog(request.provider,request.model))return false
       return allowedSelection(await authorize(principal,request.sessionId),request.provider,request.model)
     })
+    if(projectText){
+      ctx.on('aya-public/prompt',async(principal,request,signal,next)=>{
+        if(principal.kind!=='aya-user')return next()
+        if(!publicTextPrompt({sessionIds:[request?.sessionId]},request))return false
+        const policy=await authorize(principal,request.sessionId)
+        await registry.refresh()
+        signal.throwIfAborted()
+        const current=await authorize(principal,request.sessionId)
+        return policy.plan===current.plan&&typeof current.remaining==='number'&&current.remaining>0
+      })
+      ctx.on('system-prompt/assemble',async(_assembly,context,next)=>{
+        const current=await next()
+        if(!context.session)return current
+        const identity=await resolveProjectIdentity(context.session.id)
+        if(!identity)throw denied()
+        const policy=await projectClient.policy({kind:identity.kind,id:identity.id},context.signal)
+        if(policy?.plan!==identity.plan)throw denied()
+        return {...current,sections:[...current.sections.filter(s=>s.name!=='aya:global'&&s.name!=='aya:plan'),...publicPromptSections(policy)]}
+      })
+      ctx.on('aya-public/output-limit',async(sessionId,signal,next)=>{
+        const identity=await resolveProjectIdentity(sessionId)
+        if(!identity)throw denied()
+        const policy=await projectClient.policy({kind:identity.kind,id:identity.id},signal)
+        if(policy?.plan!==identity.plan||!Number.isSafeInteger(policy.maxOutputTokens)||policy.maxOutputTokens<1||policy.maxOutputTokens>1024)throw denied()
+        return policy.maxOutputTokens
+      })
+    }
   }
   if(execution){
     const client=createNativePolicyClient()
@@ -285,7 +329,7 @@ export function apply(ctx) {
       const claim=verifyPublicAssertion(token,key)
       if(!claim)return undefined
       const clientIp=claim.clientIp
-      if(execution&&claim.identityKind==='guest'&&!clientIp)return undefined
+      if((execution||projectText)&&claim.identityKind==='guest'&&!clientIp)return undefined
       const id=idOf(claim)
       let entry=peers.get(id)
       if(entry&&entry.claim.plan!==claim.plan&&claim.expiresAt<=entry.claim.expiresAt){drop(id,entry);return undefined}

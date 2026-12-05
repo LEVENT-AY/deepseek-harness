@@ -115,7 +115,7 @@ export function describePublicAttempt(options,identity){
  if(!['account','guest'].includes(identity.kind)||typeof identity.id!=='string'||!identity.id)throw Error('AYA_NATIVE_IDENTITY_DENIED')
  const clientIp=identity.kind==='guest'?identity.clientIp:null
  if(identity.kind==='guest'&&(typeof clientIp!=='string'||!/^[0-9a-fA-F:.]{3,64}$/.test(clientIp)))throw Error('AYA_NATIVE_GUEST_IP_REQUIRED')
- return {kind:identity.kind,id:identity.id,model,inputTokens,maxOutputTokens:options.maxTokens,clientIp}
+ return {kind:identity.kind,id:identity.id,model,inputTokens,maxOutputTokens:options.maxTokens,clientIp,...(identity.projectScope?{projectScope:identity.projectScope}:{})}
 }
 
 /** Reconstruct the relay's narrow wire body; never forward session metadata, tools,
@@ -123,7 +123,7 @@ export function describePublicAttempt(options,identity){
 export function relayPayload(attempt,reservationId,options){
  if(typeof reservationId!=='string'||!/^[a-f0-9]{64}$/.test(reservationId))throw Error('AYA_NATIVE_RESERVATION_DENIED')
  if(attempt.model!=='harness:'+options.provider+'/'+options.model||attempt.maxOutputTokens!==options.maxTokens||options.maxTokens>1024)throw Error('AYA_NATIVE_RELAY_DENIED')
- return {kind:attempt.kind,id:attempt.id,reservationId,provider:options.provider,model:options.model,maxTokens:options.maxTokens,
+ return {kind:attempt.kind,id:attempt.id,reservationId,provider:options.provider,model:options.model,maxTokens:options.maxTokens,...(attempt.projectScope?{projectScope:attempt.projectScope}:{}),
   ...(options.system===undefined?{}:{system:options.system}),
   messages:options.messages.map(m=>({role:m.role,content:typeof m.content==='string'?[{type:'text',text:m.content}]:m.content.map(b=>({type:b.type,text:b.text}))}))}
 }
@@ -174,13 +174,14 @@ export function registerPublicRelayAdapter(ctx,relay){
 }
 
 /** Mount only on a dedicated public Host. Never intercept the admin Host. */
-export function installPublicExecution(ctx,resolveIdentity,client){
- if(process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT!=='true')throw Error('AYA_NATIVE_EXECUTION_DISABLED')
+export function installPublicExecution(ctx,resolveIdentity,client,{projectText=false}={}){
+ if(projectText?process.env.AYA_HARNESS_POWER_TEXT_PILOT!=='true'||!client.relay:process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT!=='true')throw Error('AYA_NATIVE_EXECUTION_DISABLED')
  ctx.tools.guard(()=> 'AYA_NATIVE_TEXT_ONLY')
  const registry=client.relay?registerPublicRelayAdapter(ctx,client.relay):undefined
  const active=new Map()
  ctx.on('llm/stream',async function* (options,next){
-  const identity=resolveIdentity(options.sessionId)
+  const identity=await resolveIdentity(options.sessionId)
+  if(projectText&&(!identity?.projectScope||identity.projectScope.sessionId!==options.sessionId))throw Error('AYA_NATIVE_SESSION_DENIED')
   const attempt=describePublicAttempt(options,identity)
   const key=JSON.stringify([attempt.kind,attempt.id])
   const policy=await client.policy({kind:attempt.kind,id:attempt.id},options.signal)
@@ -200,7 +201,24 @@ export function installPublicExecution(ctx,resolveIdentity,client){
    // The trusted relay claims the ticket and settles measured usage itself.
    // There is no fallback to a directly configured provider in this mode.
    if(client.relay){
-    yield* client.relay.stream(attempt,reservationId,options)
+    if(!projectText){yield* client.relay.stream(attempt,reservationId,options);return}
+    const ctl=new AbortController()
+    const signal=options.signal?AbortSignal.any([options.signal,ctl.signal]):ctl.signal
+    const check=async()=>{
+      const current=await resolveIdentity(options.sessionId)
+      if(!current||current.kind!==identity.kind||current.id!==identity.id||current.plan!==identity.plan||JSON.stringify(current.projectScope)!==JSON.stringify(identity.projectScope))throw Error('AYA_POWER_REVOKED')
+      const p=await client.policy({kind:identity.kind,id:identity.id},signal)
+      if(p?.plan!==identity.plan||!p.models?.includes(attempt.model)||attempt.maxOutputTokens>p.maxOutputTokens)throw Error('AYA_POWER_REVOKED')
+    }
+    let timer,pending=false
+    try{
+      await check()
+      timer=setInterval(()=>{if(pending||signal.aborted)return;pending=true;void check().catch(()=>ctl.abort(Error('AYA_POWER_REVOKED'))).finally(()=>{pending=false})},2000)
+      timer.unref()
+      for await(const chunk of client.relay.stream(attempt,reservationId,{...options,signal})){
+        signal.throwIfAborted();yield chunk
+      }
+    }finally{clearInterval(timer);ctl.abort()}
     return
    }
    for await(const chunk of next()){
