@@ -25,7 +25,7 @@ permissions:
   packages: write
 jobs:
   package:
-    if: github.ref == 'refs/heads/aya-native-public-pilot-20261204' && github.event.repository.private
+    if: github.ref == 'refs/heads/aya-native-package-20261205' && github.repository == 'LEVENT-AY/deepseek-harness'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -47,7 +47,9 @@ jobs:
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$SOURCE_SHA" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$SOURCE_SHA" "$GITHUB_SHA"
+          test "$(git diff --name-only "$SOURCE_SHA" "$GITHUB_SHA")" = ".github/workflows/aya-native-image.yml"
+          # Packaging-only branch: exact tested application source remains unchanged.
           check_run() {
             [[ "$1" =~ ^[0-9]+$ ]]
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" | jq -e --arg sha "$SOURCE_SHA" --arg path "$2" '.head_sha == $sha and .conclusion == "success" and .head_branch == "aya-native-public-pilot-20261204" and .path == $path' >/dev/null
@@ -90,17 +92,31 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_USER: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           image=ghcr.io/levent-ay/deepseek-harness-aya-native
           tag="$image:$SOURCE_SHA"
           mkdir -p /tmp/aya-native-provenance
+          # GHCR first publication defaults to private, independently of repo visibility.
+          # Reject any existing public package. No private app data or secrets in this image.
+          pkg_api="/users/LEVENT-AY/packages/container/deepseek-harness-aya-native"
+          if visibility="$(gh api "$pkg_api" --jq .visibility 2>/tmp/aya-package-check.err)"; then
+            test "$visibility" = private
+          else
+            grep -q "HTTP 404" /tmp/aya-package-check.err
+          fi
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
           docker tag "aya-native-harness:$SOURCE_SHA" "$tag"
           docker push "$tag"
           ref="$(docker image inspect "$tag" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -E "^$image@sha256:[0-9a-f]{64}$" | head -n 1)"
           test -n "$ref"
+          test "$(gh api "$pkg_api" --jq .visibility)" = private
+          anonymous_config="$(mktemp -d)"
+          if DOCKER_CONFIG="$anonymous_config" docker manifest inspect "$ref" >/dev/null 2>&1; then rm -rf "$anonymous_config"; echo ANONYMOUS_PACKAGE_ACCESS_DENIED_CHECK_FAILED; exit 1; fi
+          rm -rf "$anonymous_config"
+          echo PRIVATE_GHCR_PACKAGE_VERIFIED=PASS
           docker image inspect "$tag" --format '{{.Id}}' > /tmp/aya-native-provenance/image-id
           printf '%s\n' "$SOURCE_SHA" > /tmp/aya-native-provenance/source-sha
           printf '%s\n' "$QA_RUN" > /tmp/aya-native-provenance/qa-run
