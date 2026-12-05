@@ -1,6 +1,6 @@
 // V24 trusted Host coordinator. No browser route or worker credentials.
 import {request} from 'node:http'
-import {createPublicKey} from 'node:crypto'
+import {createPublicKey,createHash} from 'node:crypto'
 import {isAbsolute,resolve,join} from 'node:path'
 import {lstat,realpath} from 'node:fs/promises'
 import {verifyPublicAssertion} from './public-assertion.mjs'
@@ -12,6 +12,13 @@ const nativeId=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/
 const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===keys
 const owns=(v,p)=>v?.ownerKind===p.identityKind&&v.ownerId===p.subject
 const invalid=()=>Error('AYA_POWER_PROVISION_INVALID')
+
+// Stable server-owned first-use request; explicit project creation will use its
+// own request IDs. Archived defaults are not silently resurrected.
+export function defaultPowerRequestId(principal){
+ const hex=createHash('sha256').update(JSON.stringify(['aya-power-default-v1',principal.identityKind,principal.subject])).digest('hex').slice(0,32)
+ return hex.slice(0,8)+'-'+hex.slice(8,12)+'-4'+hex.slice(13,16)+'-8'+hex.slice(17,20)+'-'+hex.slice(20)
+}
 
 export function createPowerProvisionCoordinator({root,registry,env=process.env}){
  const key=env.AYA_HARNESS_POWER_PROVISION_KEY,base=env.AYA_HARNESS_NATIVE_POLICY_URL

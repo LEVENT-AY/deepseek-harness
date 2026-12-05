@@ -23,3 +23,16 @@ test('unregistered or archived session gets no grant',()=>{assert.deepEqual(gran
 test('archived project removes all its grants',()=>assert.deepEqual(granted({snapshot:{...snapshot,projects:projects.map((p,i)=>i===0?{...p,state:'archived'}:p)}}),['w1','s1']))
 test('no tool execution, attachments, global lookup bypass or permission escalation',()=>{const all=bindings().flatMap(b=>b.role.actions);for(const action of ['session/attachment','session/prompt','session/create','session/cancel','workspace/create','terminal/execute','directoryPicker/list','session/selectModel','settings/update'])assert.ok(!all.includes(action));assert.ok(all.includes('session/events'));assert.equal(bindings().filter(b=>b.resource.kind==='global').length,1)})
 test('snapshot cannot substitute the verified principal or request',()=>assert.deepEqual(granted({snapshot:{...snapshot,principal:b,request:{action:'project/read',projectId:ids[2]},now:0}}),['w0','s0','w1','s1']))
+
+test('opt-in first-use bootstrap grants only safe initialization with a fresh empty owner snapshot',()=>{
+ const empty={...snapshot,projects:[],sessions:[],artifacts:[]}
+ assert.deepEqual(bindings({snapshot:empty}),[])
+ const grant=bindings({snapshot:empty,bootstrap:true})
+ assert.equal(grant.length,1)
+ assert.ok(grant[0].role.actions.includes('workspace/initializeDefault'))
+ for(const action of ['workspace/create','directoryPicker/list','session/create','session/prompt'])assert.ok(!grant[0].role.actions.includes(action))
+ assert.deepEqual(bindings({snapshot:empty,bootstrap:true,principal:b}),[])
+ assert.deepEqual(bindings({snapshot:empty,bootstrap:true,now:now+5}),[])
+ assert.deepEqual(bindings({snapshot:empty,bootstrap:true,principal:{...a,expiresAt:now}}),[])
+ assert.ok(!bindings({bootstrap:true}).flatMap(b=>b.role.actions).includes('workspace/initializeDefault'))
+})

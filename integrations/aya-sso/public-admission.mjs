@@ -6,6 +6,7 @@ import { publicWorkspaceBindings, ensurePublicWorkspace, publicWorkspacePath } f
 import { createNativePolicyClient, installPublicExecution } from './public-execution.mjs'
 import { installPublicSessionHooks, publicPromptSections } from './public-session-policy.mjs'
 import { projectRemoteBindings } from './public-project-remote.mjs'
+import { createPowerProvisionCoordinator, defaultPowerRequestId } from './public-project-coordinator.mjs'
 
 export const name = 'aya-public-admission'
 export const inject = ['connection','connection.authentication','remoteAccess','workspaceRegistry',...(process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT==='true'?['llm','tools','systemPrompt']:[])]
@@ -26,6 +27,9 @@ export function apply(ctx) {
   const projectRead=process.env.AYA_HARNESS_POWER_READ_PILOT==='true'
   if(projectRead&&execution)throw Error('AYA_POWER_EXECUTION_NOT_READY')
   const projectClient=projectRead?createNativePolicyClient():undefined
+  const projectBootstrap=process.env.AYA_HARNESS_POWER_BOOTSTRAP_PILOT==='true'
+  if(projectBootstrap&&!projectRead)throw Error('AYA_POWER_BOOTSTRAP_CONFIG')
+  const coordinator=projectBootstrap?createPowerProvisionCoordinator({root,registry:ctx.workspaceRegistry}):undefined
   const peers=new Map()
   const idOf=p=>JSON.stringify([p.identityKind,p.subject])
   function drop(id,entry){
@@ -34,12 +38,14 @@ export function apply(ctx) {
     clearTimeout(entry.timer)
     clearTimeout(entry.projectTimer)
     entry.projectSnapshot=undefined
+    entry.assertion=undefined
     ctx.remoteAccess.invalidate(entry.peer.principal)
     void entry.peer.dispose().catch(()=>undefined)
   }
-  function refreshProject(entry){
+  function refreshProject(entry,force=false){
     if(!projectClient||entry.peer.signal.aborted||entry.claim.expiresAt<=Math.floor(Date.now()/1000))return
-    if(entry.projectPending||entry.projectSnapshot?.validUntil>Math.floor(Date.now()/1000)+2)return
+    if(entry.projectPending)return entry.projectPending
+    if(!force&&entry.projectSnapshot?.validUntil>Math.floor(Date.now()/1000)+2)return
     const claim=entry.claim
     const id=idOf(claim)
     const stillCurrent=()=>peers.get(id)===entry&&!entry.peer.signal.aborted&&entry.claim.plan===claim.plan&&entry.claim.expiresAt>Math.floor(Date.now()/1000)
@@ -63,6 +69,7 @@ export function apply(ctx) {
       }
       ctx.remoteAccess.invalidate(entry.peer.principal)
     })().catch(()=>{if(stillCurrent()){entry.projectSnapshot=undefined;ctx.remoteAccess.invalidate(entry.peer.principal)}}).finally(()=>{entry.projectPending=undefined})
+    return entry.projectPending
   }
   ctx.effect(()=>()=>{for(const [id,entry] of peers)drop(id,entry)},'aya-public: peer lifetime')
   ctx.remoteAccess.registerPolicy('aya-user',{
@@ -70,7 +77,7 @@ export function apply(ctx) {
       const entry=peers.get(idOf(principal))
       if(!entry||entry.peer.principal.plan!==principal.plan||entry.peer.signal.aborted)return []
       const workspaces=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
-      if(projectRead)return projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces})
+      if(projectRead)return projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces,bootstrap:projectBootstrap})
       return publicWorkspaceBindings(root,entry.claim,workspaces,Math.floor(Date.now()/1000),execution)
     },
   })
@@ -78,7 +85,27 @@ export function apply(ctx) {
     if(principal.kind!=='aya-user')return next()
     const entry=peers.get(idOf(principal))
     if(!entry||entry.peer.principal!==principal||entry.peer.signal.aborted||entry.claim.expiresAt<=Math.floor(Date.now()/1000))return undefined
-    if(projectRead)return undefined // only trusted project provisioning, never legacy default creation
+    if(projectRead){
+      if(!coordinator||!entry.assertion)return undefined
+      const snapshot=entry.projectSnapshot
+      if(!snapshot||snapshot.validUntil<=Math.floor(Date.now()/1000)||snapshot.projects.length!==0||snapshot.sessions.length!==0||snapshot.artifacts.length!==0)return undefined
+      const cancel=AbortSignal.any([signal,entry.peer.signal])
+      // The browser never supplies an owner, directory or assertion. Authentication
+      // captured a short-lived signed proxy claim for this exact Peer.
+      const project=await coordinator.create({assertion:entry.assertion,requestId:defaultPowerRequestId(entry.claim),signal:cancel})
+      cancel.throwIfAborted()
+      if(peers.get(idOf(principal))!==entry)return undefined
+      // Wait out any pre-finalization snapshot request before re-reading AYA.
+      await entry.projectPending
+      await refreshProject(entry,true)
+      cancel.throwIfAborted()
+      if(peers.get(idOf(principal))!==entry)return undefined
+      const workspaces=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
+      const current=entry.projectSnapshot
+      if(!current?.projects.some(p=>p.id===project.id&&p.workspaceId===project.workspaceId&&p.ownerKind===entry.claim.identityKind&&p.ownerId===entry.claim.subject&&p.state==='active')||
+        !projectRemoteBindings({root,principal:entry.claim,snapshot:current,workspaces}).some(b=>b.resource.kind==='workspace'&&b.resource.id===project.workspaceId))return undefined
+      return ctx.workspaceRegistry.get(project.workspaceId)
+    }
     const workspace=await ensurePublicWorkspace(root,principal,ctx.workspaceRegistry,signal)
     if(entry.peer.signal.aborted||peers.get(idOf(principal))!==entry)return undefined
     ctx.remoteAccess.invalidate(principal)
@@ -184,7 +211,7 @@ export function apply(ctx) {
         peers.set(id,entry)
       }
       // Older still-valid requests may not shorten an existing lease.
-      if(claim.expiresAt>=entry.claim.expiresAt){entry.claim=claim;entry.clientIp=clientIp}
+      if(claim.expiresAt>=entry.claim.expiresAt){entry.claim=claim;entry.clientIp=clientIp;if(projectBootstrap)entry.assertion=token}
       clearTimeout(entry.timer)
       const current=entry
       entry.timer=setTimeout(()=>drop(id,current),Math.max(0,entry.claim.expiresAt*1000-Date.now()))
