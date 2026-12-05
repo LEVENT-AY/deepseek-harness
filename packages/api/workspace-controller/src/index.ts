@@ -2,8 +2,9 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { Remote, RemoteError, TypertRemoteService, principalOf, type Principal } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-api-remote-access'
+import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { WorkspaceCommands } from './commands.ts'
 import { DirectoryPickerController } from './directory-picker.ts'
@@ -45,6 +46,10 @@ export interface Config {
 type ResolvedConfig = Config & { documentsLookupTimeoutMs: number }
 
 declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /** Optional deployment admission for an AYA non-owner's default workspace. @mode waterfall */
+    'aya-public/workspace'(principal: Principal, signal: AbortSignal, next: () => Promise<Workspace | undefined>): Promise<Workspace | undefined>
+  }
   interface Context {
     /** Host Workspace business API and Remote namespace owner. */
     workspaceController: WorkspaceController
@@ -102,6 +107,12 @@ export class WorkspaceController extends TypertRemoteService {
    */
   @Remote('initializeDefault')
   async initializeDefault(signal: AbortSignal): Promise<WorkspaceValue | undefined> {
+    const principal = principalOf(this.ctx.invocation)
+    if (principal !== undefined && String(principal.kind) === 'aya-user') {
+      const workspace = await this.ctx.waterfall('aya-public/workspace', principal, signal, () => Promise.resolve(undefined))
+      if (workspace === undefined) throw new RemoteError('gateway/bad-request', 'Public workspace unavailable', {})
+      return { workspace: workspaceView(workspace) }
+    }
     const workspace = await this.ctx.workspaceRegistry.initializeDefault(async () => {
       const timeout = AbortSignal.timeout(this.config.documentsLookupTimeoutMs)
       return await defaultWorkspaceDirectory(

@@ -1,0 +1,117 @@
+name: AYA native deployment image
+# Core changes require freshly packed source. Never overlay a different core.
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full tested Harness source commit
+        required: true
+        type: string
+      qa_run:
+        description: Successful native Host QA run ID
+        required: true
+        type: string
+      dsh_pack_run:
+        description: Successful Release (dsh) pack run ID for exact source
+        required: true
+        type: string
+      vendor_pack_run:
+        description: Successful Release (vendor) pack run ID for exact source
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+  packages: write
+jobs:
+  package:
+    if: github.ref == 'refs/heads/aya-native-public-pilot-20261204' && github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      QA_RUN: ${{ inputs.qa_run }}
+      DSH_RUN: ${{ inputs.dsh_pack_run }}
+      VENDOR_RUN: ${{ inputs.vendor_pack_run }}
+      DSH_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact successful source and artifact provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$SOURCE_SHA" = "$GITHUB_SHA"
+          check_run() {
+            [[ "$1" =~ ^[0-9]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" | jq -e --arg sha "$SOURCE_SHA" --arg path "$2" '.head_sha == $sha and .conclusion == "success" and .head_branch == "aya-native-public-pilot-20261204" and .path == $path' >/dev/null
+          }
+          check_run "$QA_RUN" .github/workflows/aya-native-host-qa.yml
+          check_run "$DSH_RUN" .github/workflows/release.yml
+          check_run "$VENDOR_RUN" .github/workflows/release-vendor.yml
+          echo SOURCE_AND_QA=PASS
+      - uses: actions/download-artifact@v4
+        with:
+          name: dsh-npm-tarballs
+          run-id: ${{ inputs.dsh_pack_run }}
+          github-token: ${{ github.token }}
+          path: /tmp/aya-native-image/packs/dsh
+      - uses: actions/download-artifact@v4
+        with:
+          name: vendor-npm-tarballs
+          run-id: ${{ inputs.vendor_pack_run }}
+          github-token: ${{ github.token }}
+          path: /tmp/aya-native-image/packs/vendor
+      - name: Assemble full native image
+        run: bash integrations/aya-sso/package-native-image.sh
+      - name: Smoke exact packaged image
+        run: |
+          set -euo pipefail
+          key="$(node --input-type=module -e "import {generateKeyPairSync} from 'node:crypto';console.log(generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'der'}).toString('base64'))")"
+          runtime_key="$(openssl rand -hex 32)"
+          docker run -d --name aya-native-image-qa --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 2g -p 127.0.0.1:18987:3080 -e AYA_HARNESS_PUBLIC_READ_PILOT=true -e AYA_HARNESS_PUBLIC_EXECUTION_PILOT=true -e AYA_HARNESS_NATIVE_RELAY_ENABLED=true -e AYA_HARNESS_SSO_PUBLIC_KEY_B64="$key" -e AYA_HARNESS_NATIVE_RUNTIME_KEY="$runtime_key" -e AYA_HARNESS_NATIVE_POLICY_URL=http://aya-native-policy-internal:3100 "aya-native-harness:$SOURCE_SHA"
+          trap 'docker rm -f aya-native-image-qa >/dev/null' EXIT
+          ready=false
+          for i in $(seq 1 45); do
+            status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:18987/ || true)"
+            if [ "$status" = 401 ]; then ready=true; break; fi
+            if [ "$status" = 200 ]; then exit 1; fi
+            sleep 1
+          done
+          test "$ready" = true
+          echo PACKAGED_NATIVE_RELAY_AUTH_REQUIRED=PASS
+      - name: Publish verified image and immutable provenance
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/levent-ay/deepseek-harness-aya-native
+          tag="$image:$SOURCE_SHA"
+          mkdir -p /tmp/aya-native-provenance
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          docker tag "aya-native-harness:$SOURCE_SHA" "$tag"
+          docker push "$tag"
+          ref="$(docker image inspect "$tag" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -E "^$image@sha256:[0-9a-f]{64}$" | head -n 1)"
+          test -n "$ref"
+          docker image inspect "$tag" --format '{{.Id}}' > /tmp/aya-native-provenance/image-id
+          printf '%s\n' "$SOURCE_SHA" > /tmp/aya-native-provenance/source-sha
+          printf '%s\n' "$QA_RUN" > /tmp/aya-native-provenance/qa-run
+          printf '%s\n' "$DSH_RUN" > /tmp/aya-native-provenance/dsh-pack-run
+          printf '%s\n' "$VENDOR_RUN" > /tmp/aya-native-provenance/vendor-pack-run
+          printf '%s\n' "$ref" > /tmp/aya-native-provenance/image-ref
+          (cd /tmp/aya-native-provenance && sha256sum image-id source-sha qa-run dsh-pack-run vendor-pack-run image-ref > SHA256SUMS && sha256sum -c SHA256SUMS)
+          printf 'Verified native candidate: `%s`\n' "$ref" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aya-native-harness-provenance
+          path: /tmp/aya-native-provenance/
+          if-no-files-found: error
+          retention-days: 14

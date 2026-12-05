@@ -186,9 +186,27 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
 
   // Stable per-surface occupancy sources (the renderer's hook cache keys by
   // source identity): true while the surface's directory-flow hole is filled.
+  const directoryBrowse = createSnapshotStore(false)
+  const directoryNative = createSnapshotStore(false)
+  const workspaceCreate = createSnapshotStore(false)
+  ctx.remoteAccess.whenAccess('directoryPicker/list', () => {
+    directoryBrowse.set(true)
+    return () => { directoryBrowse.set(false) }
+  })
+  ctx.remoteAccess.whenAccess('directoryPicker/pick', () => {
+    directoryNative.set(true)
+    return () => { directoryNative.set(false) }
+  })
+  ctx.remoteAccess.whenAccess('workspace/create', () => {
+    workspaceCreate.set(true)
+    return () => { workspaceCreate.set(false) }
+  })
   const flowSource = (hole: DirectoryFlowSlotName): HostObservable<boolean> => ({
-    getSnapshot: () => ctx.slots.entries(hole).length > 0,
-    subscribe: listener => ctx.slots.subscribe(hole, listener),
+    getSnapshot: () => workspaceCreate.getSnapshot() && (directoryBrowse.getSnapshot() || directoryNative.getSnapshot()) && ctx.slots.entries(hole).length > 0,
+    subscribe: listener => {
+      const stops = [ctx.slots.subscribe(hole, listener), directoryBrowse.subscribe(listener), directoryNative.subscribe(listener), workspaceCreate.subscribe(listener)]
+      return () => { for (const stop of stops) stop() }
+    },
   })
   const browserFlowSource = flowSource('sidebar.workspaces.directoryFlow')
   const hostInfo: HostObservable<RemoteHostFacts> = {

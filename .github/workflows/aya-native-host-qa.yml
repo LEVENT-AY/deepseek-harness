@@ -1,0 +1,351 @@
+name: AYA native Host build and smoke
+on:
+  pull_request:
+    branches: [aya-sso-candidate]
+    paths:
+      - "integrations/aya-sso/**"
+      - "packages/api/session-controller/**"
+      - "packages/api/workspace-controller/**"
+      - "packages/core/agent-loop/**"
+      - ".github/workflows/aya-native-host-qa.yml"
+  push:
+    branches: [aya-native-public-pilot-20261204, aya-public-browser-fix-20261205]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: aya-native-host-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      DSH_TELEMETRY_DISABLED: '1'
+      DSH_GATE_CONCURRENCY: '2'
+      DSH_GATE_FAIL_FAST: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5.0.0
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24.22.3'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build actual CLI, native Host and Web client
+        run: pnpm run build --serial
+      - name: Verify public admission fixture and native non-owner event isolation
+        run: |
+          node integrations/aya-sso/public-admission.test.mjs
+          pnpm exec vitest run packages/api/gateway/tests/gateway-access.host.spec.ts
+      - name: Install Chromium for real guest browser smoke
+        run: pnpm --filter @deepseek-ai/dsh-web-frontend exec playwright install --with-deps chromium
+      - name: Boot isolated public profile and check actual HTTP admission
+        shell: bash
+        run: |
+          echo '127.0.0.1 aya-native-policy-internal' | sudo tee -a /etc/hosts >/dev/null
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
+          import { createServer, request as httpRequest } from 'node:http'
+          import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+          import { tmpdir } from 'node:os'
+          import { join, resolve } from 'node:path'
+          import { spawn } from 'node:child_process'
+          import { createRequire } from 'node:module'
+          import { setTimeout as sleep } from 'node:timers/promises'
+          const temp = await mkdtemp(join(tmpdir(),'aya-host-qa-'))
+          const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+          const root = join(temp,'workspaces')
+          await mkdir(root,{mode:0o700})
+          const plugin = resolve('integrations/aya-sso/public-admission.mjs')
+          const patch = join(temp,'public.patch.yml')
+          await writeFile(patch,(await readFile('integrations/aya-sso/public-profile.patch.yml','utf8')).replace('/opt/aya-sso/public-admission.mjs',plugin))
+          const port = 18987
+          const env = {...process.env,DSH_HOME:join(temp,'home'),AYA_HARNESS_PUBLIC_READ_PILOT:'true',AYA_HARNESS_PUBLIC_EXECUTION_PILOT:'true',AYA_HARNESS_PUBLIC_WORKSPACE_ROOT:root,AYA_HARNESS_SSO_PUBLIC_KEY_B64:publicKey.export({type:'spki',format:'der'}).toString('base64'),AYA_HARNESS_NATIVE_RUNTIME_KEY:randomBytes(32).toString('hex'),AYA_HARNESS_NATIVE_POLICY_URL:'http://aya-native-policy-internal:3100',AYA_HARNESS_NATIVE_RELAY_ENABLED:'true'}
+          let policyPrompt='AYA-QA-PLAN-INITIAL'
+          let alternate=false
+          const extra={provider:'qa-extra',id:'vendor/alternate',name:'Synthetic alternate',inputModalities:['text'],defaultMaxTokens:128,context:{contextWindow:32768}}
+          const quota=new Map(),reservations=new Map(),settlements=[]
+          const modelId='sensenova-6.8-flash-lite',routeId='harness:sensenova/'+modelId
+          const model={provider:'sensenova',id:modelId,name:'Synthetic relay QA',inputModalities:['text'],defaultMaxTokens:128,context:{contextWindow:32768},systemPromptUpdate:'in-history'}
+          let longStarted=false,longTurns=0,relayDispatches=0,relayRejected=0
+          const policyServer=createServer(async(req,res)=>{
+            const respond=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(body))}
+            try{
+              if(req.headers['x-aya-native-runtime-key']!==env.AYA_HARNESS_NATIVE_RUNTIME_KEY)return respond(403,{ok:false})
+              const route=req.url.split('/').at(-1)
+              if(req.method==='GET'&&route==='native-stream')return respond(200,{ok:true,models:alternate?[model,extra]:[model]})
+              if(req.method!=='POST')return respond(405,{ok:false})
+              let body='';for await(const chunk of req){body+=chunk;if(body.length>4096)return respond(413,{ok:false})}
+              const value=JSON.parse(body)
+              const remaining=()=>Math.max(0,2-(quota.get(value.id)??0))
+              if(route==='native-policy')return respond(200,{ok:true,policy:{models:alternate?[routeId,'harness:qa-extra/vendor/alternate']:[routeId],defaultModel:routeId,modelLabels:{[routeId]:'AYA QA'},globalSystemPrompt:'AYA-QA-GLOBAL',planSystemPrompt:policyPrompt,maxOutputTokens:128,maxConcurrentTurns:1,remaining:remaining()}})
+              if(route==='native-reserve'){
+                if(remaining()<=0||value.model!==routeId||value.maxOutputTokens!==128)return respond(429,{ok:false})
+                if(!/^[a-f0-9]{64}$/.test(value.attemptId??'')||reservations.has(value.attemptId))return respond(409,{ok:false})
+                quota.set(value.id,(quota.get(value.id)??0)+1)
+                const reservationId=value.attemptId,reserved=value.inputTokens+value.maxOutputTokens
+                reservations.set(reservationId,{reserved,id:value.id,inputTokens:value.inputTokens,maxOutputTokens:value.maxOutputTokens,kind:value.kind,model:value.model})
+                return respond(200,{ok:true,reserved,reservationId,remaining:remaining()})
+              }
+              if(route==='native-stream'){
+                const reservation=reservations.get(value.reservationId)
+                if(!reservation||value.id!==reservation.id||value.kind!==reservation.kind||
+                   'harness:'+value.provider+'/'+value.model!==reservation.model||value.maxTokens!==reservation.maxOutputTokens)return respond(403,{ok:false})
+                const history=JSON.stringify(value.messages)
+                if(!history.includes('AYA-QA-GLOBAL')||!history.includes('synthetic turn'))return respond(400,{ok:false})
+                const tokens=1024+value.messages.flatMap(m=>m.content).reduce((n,b)=>n+Buffer.byteLength(b.text,'utf8')+64,0)+(value.system===undefined?0:Buffer.byteLength(value.system,'utf8')+64)
+                if(tokens!==reservation.inputTokens){relayRejected++;return respond(400,{ok:false})}
+                relayDispatches++
+                reservations.delete(value.reservationId)
+                const text=history.includes('AYA-QA-PLAN-UPDATED')?'QA-UPDATED-REPLY':'QA-NATIVE-REPLY'
+                res.writeHead(200,{'Content-Type':'application/x-ndjson'})
+                const send=c=>res.write(JSON.stringify(c)+'\n')
+                send({type:'block-start',index:0,blockType:'text'})
+                if(reservation.id==='a'.repeat(48)&&quota.get(reservation.id)===1&&history.includes('long synthetic turn')){
+                  longStarted=true
+                  longTurns++
+                  await sleep(33_000)
+                }
+                if(res.destroyed)return
+                send({type:'text-delta',index:0,text})
+                send({type:'block-end',index:0,block:{type:'text',text}})
+                send({type:'usage',usage:{inputTokens:40,outputTokens:10,totalTokens:50}})
+                settlements.push({...reservation,actual:50})
+                send({type:'finish',reason:{kind:'stop'}})
+                return res.end()
+              }
+              if(route==='native-settle')return respond(403,{ok:false})
+              return respond(404,{ok:false})
+            }catch{return respond(400,{ok:false})}
+          })
+          await new Promise((resolve,reject)=>{policyServer.once('error',reject);policyServer.listen(3100,'127.0.0.1',resolve)})
+          const child = spawn(process.execPath,['apps/cli/lib/bin.js','--profile','web','--patch',patch,'--no-open','--host','127.0.0.1','--port',String(port)],{env,stdio:['ignore','pipe','pipe']})
+          let output=''
+          for(const stream of [child.stdout,child.stderr])stream.on('data',b=>{output=(output+b.toString()).slice(-16000)})
+          const origin='http://127.0.0.1:'+port
+          const token=(kind,sub,plan)=>{
+            const now=Math.floor(Date.now()/1000)
+            const body='v1.'+Buffer.from(JSON.stringify({iss:'aya-sofia',aud:'aya-harness-public',sub,kind,plan,iat:now,exp:now+30,jti:randomBytes(16).toString('base64url'),...(kind==='guest'?{clientIp:'192.0.2.5'}:{})})).toString('base64url')
+            return body+'.'+sign(null,Buffer.from(body),privateKey).toString('base64url')
+          }
+          const request=(path,assertion)=>fetch(origin+path,{redirect:'manual',signal:AbortSignal.timeout(3000),headers:assertion?{'X-AYA-Harness-Assertion':assertion}:{}})
+          try{
+            let ready=false
+            for(let n=0;n<90;n++){
+              if(child.exitCode!==null)throw Error('Native Host exited during startup')
+              try{const r=await request('/');await r.text();if(r.status===401){ready=true;break}if(r.status===200)throw Error('Unexpected unauthenticated index')}catch(e){if(e.message==='Unexpected unauthenticated index')throw e}
+              await sleep(1000)
+            }
+            assert.ok(ready,'Host did not reach authenticated index readiness')
+            assert.equal((await request('/', 'invalid')).status,401)
+            for(const [kind,sub,plan] of [['guest','a'.repeat(48),'GUEST'],['guest','b'.repeat(48),'GUEST'],['account','test-account','PRO']]){
+              const response=await request('/',token(kind,sub,plan))
+              assert.equal(response.status,200)
+              assert.match(response.headers.get('content-type')??'',/text\/html/)
+              assert.match(await response.text(),/__DSH_BOOT__/)
+            }
+            assert.equal((await request('/',token('account','test-admin','ADMIN'))).status,401)
+            assert.equal((await request('/?token=not-an-owner-token')).status,401)
+            console.log('NATIVE_HOST_HTTP_ADMISSION=PASS')
+            // Mimic the actual trusted reverse proxy: sign each HTTP request and
+            // upgrade at the server, not via browser extraHTTPHeaders (which
+            // cannot reliably model WS admission or token renewal).
+            const { chromium } = createRequire(resolve('apps/web/package.json'))('playwright')
+            const browserGuest='c'.repeat(48)
+            const sockets=new Set(), trace=[]
+            const record=(entry)=>{if(trace.length<200)trace.push(entry)}
+            const prefix='/aya-public-harness'
+            const targetPath=url=>url===prefix?'/':url.startsWith(prefix+'/')?url.slice(prefix.length):undefined
+            const signHeaders=req=>({...req.headers,'x-aya-harness-assertion':token('guest',browserGuest,'GUEST')})
+            const proxy=createServer((req,res)=>{
+              const target=targetPath(req.url)
+              if(!target){res.writeHead(404);res.end();return}
+              const upstream=httpRequest({hostname:'127.0.0.1',port,path:target,method:req.method,headers:signHeaders(req)},r=>{
+                record({http:target.split('?')[0],status:r.statusCode})
+                res.writeHead(r.statusCode,r.headers);r.pipe(res)
+              })
+              upstream.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end()})
+              req.pipe(upstream)
+            })
+            proxy.on('connection',socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket))})
+            proxy.on('upgrade',(req,socket,head)=>{
+              const target=targetPath(req.url)
+              if(!target){socket.destroy();return}
+              const upstream=httpRequest({hostname:'127.0.0.1',port,path:target,method:req.method,headers:signHeaders(req)})
+              upstream.on('upgrade',(r,remote,remoteHead)=>{
+                record({upgrade:target,status:r.statusCode})
+                sockets.add(remote);remote.once('close',()=>sockets.delete(remote))
+                socket.write('HTTP/1.1 101 Switching Protocols\r\n'+r.rawHeaders.reduce((a,v,i)=>a+(i%2?v+'\r\n':v+': '),'')+'\r\n')
+                if(remoteHead.length)socket.write(remoteHead)
+                if(head.length)remote.write(head)
+                socket.pipe(remote).pipe(socket)
+                socket.on('error',()=>remote.destroy());remote.on('error',()=>socket.destroy())
+                socket.once('close',()=>remote.destroy());remote.once('close',()=>socket.destroy())
+              })
+              upstream.on('response',r=>{record({upgrade:target,status:r.statusCode});r.resume();socket.destroy()})
+              upstream.on('error',()=>socket.destroy());upstream.end()
+            })
+            await new Promise((resolve,reject)=>{proxy.once('error',reject);proxy.listen(0,'127.0.0.1',resolve)})
+            let browser
+            try {
+              browser=await chromium.launch({headless:true})
+              const context=await browser.newContext({locale:'en-US'})
+              const page=await context.newPage()
+              page.on('pageerror',e=>record({pageError:e.message.slice(0,300)}))
+              page.on('console',m=>{if(['warning','error'].includes(m.type()))record({console:m.text().slice(0,300)})})
+              page.on('websocket',ws=>{
+                const streamIds=new Map()
+                ws.on('framesent',({payload})=>{
+                  try{const f=JSON.parse(String(payload));if(f.type==='open'){streamIds.set(f.streamId,f.endpoint);record({open:f.endpoint})}}catch{}
+                })
+                ws.on('framereceived',({payload})=>{
+                  try{const f=JSON.parse(String(payload));if(f.type==='error'||f.type==='fail'||f.type==='failure')record({stream:streamIds.get(f.streamId),type:f.type,code:f.error?.code??f.failure?.code});if(f.type==='item')record({item:streamIds.get(f.streamId)})}catch{}
+                })
+              })
+              await page.goto('http://127.0.0.1:'+proxy.address().port+prefix+'/',{waitUntil:'domcontentloaded',timeout:15000})
+              const manifestResponse=await page.request.get('http://127.0.0.1:'+proxy.address().port+prefix+'/manifest.webmanifest')
+              assert.equal(manifestResponse.status(),200)
+              const manifest=await manifestResponse.json()
+              assert.equal(manifest.name,'AYA SOFIA')
+              assert.equal(manifest.short_name,'AYA')
+              assert.equal(manifest.scope,'./')
+              assert.equal(manifest.start_url,'./')
+              assert.equal(await page.locator('meta[name="apple-mobile-web-app-title"]').getAttribute('content'),'AYA')
+              console.log('NATIVE_HOST_PUBLIC_MANIFEST=PASS')
+              const input=page.locator('[data-composer-input][contenteditable="true"]').first()
+              try {
+                await input.waitFor({state:'visible',timeout:20000})
+                assert.equal(await page.getByText('Select Workspace Directory',{exact:true}).count(),0)
+                const chooser=page.getByRole('button',{name:'Choose workspace',exact:true})
+                await chooser.click()
+                assert.equal(await page.getByRole('menuitem',{name:'Add workspace…',exact:true}).count(),0)
+                await page.keyboard.press('Escape')
+                assert.equal(quota.has(browserGuest),false)
+                console.log('NATIVE_HOST_REAL_GUEST_COMPOSER=PASS')
+                // Real browser turn (mock provider), then reload and verify history.
+                await input.fill('browser synthetic turn')
+                await input.press('Enter')
+                await page.getByText('QA-NATIVE-REPLY',{exact:true}).waitFor({timeout:15000})
+                assert.equal(quota.get(browserGuest),1)
+                await page.reload()
+                await page.getByText('QA-NATIVE-REPLY',{exact:true}).waitFor({timeout:15000})
+                assert.equal(quota.get(browserGuest),1)
+                console.log('NATIVE_HOST_REAL_GUEST_TURN_RELOAD=PASS')
+              } catch(error) {
+                console.error('AYA_BROWSER_TRACE='+JSON.stringify(trace))
+                console.error('AYA_BROWSER_DOM='+JSON.stringify(await page.evaluate(()=>({path:location.pathname,inputs:document.querySelectorAll('[data-composer-input]').length,editable:document.querySelectorAll('[contenteditable=true]').length,body:document.body.innerText.slice(0,1200)}))))
+                throw error
+              }
+            } finally {
+              await browser?.close()
+              for(const socket of sockets)socket.destroy()
+              await new Promise(resolve=>proxy.close(resolve))
+            }
+            // The browser has its own synthetic identity and accounting; the
+            // original direct-RPC scenario below keeps its exact counters.
+            quota.delete(browserGuest)
+            settlements.length=0
+            relayDispatches=0
+            relayRejected=0
+            async function rpc(method, assertion, args={}){
+              const rpcId=randomBytes(12).toString('hex')
+              const res=await fetch(origin+'/api/'+method,{method:'POST',signal:AbortSignal.timeout(8000),headers:{'Content-Type':'application/json','X-AYA-Harness-Assertion':assertion},body:JSON.stringify({type:'client-request',rpcId,method,payload:{args}})})
+              assert.equal(res.status,200,method)
+              const envelope=await res.json()
+              assert.equal(envelope.rpcId,rpcId)
+              return envelope.result
+            }
+            const guestA=()=>token('guest','a'.repeat(48),'GUEST')
+            const guestB=()=>token('guest','b'.repeat(48),'GUEST')
+            const wa=await rpc('workspace/initializeDefault',guestA())
+            const wb=await rpc('workspace/initializeDefault',guestB())
+            assert.equal(wa.ok,true,JSON.stringify(wa))
+            assert.equal(wb.ok,true,JSON.stringify(wb))
+            assert.notEqual(wa.value.workspace.workspaceId,wb.value.workspace.workspaceId)
+            assert.notEqual(wa.value.workspace.path,wb.value.workspace.path)
+            const again=await rpc('workspace/initializeDefault',guestA())
+            assert.equal(again.ok,true)
+            assert.equal(again.value.workspace.workspaceId,wa.value.workspace.workspaceId)
+            const denied=await rpc('workspace/rename',guestA(),{request:{workspaceId:wb.value.workspace.workspaceId,title:'forbidden'}})
+            assert.equal(denied.ok,false)
+            assert.equal(denied.error.code,'remote-access/denied')
+            assert.equal((await request('/api/file?path='+encodeURIComponent(patch),guestA())).status,403)
+            console.log('NATIVE_HOST_WORKSPACE_RPC_ISOLATION=PASS')
+            async function ok(method,assertion,args={}){
+              const result=await rpc(method,assertion,args)
+              assert.equal(result.ok,true,method+': '+JSON.stringify(result))
+              return result.value
+            }
+            const catalog=await ok('session/modelCatalog',guestA())
+            assert.deepEqual(catalog.groups.map(g=>g.id),['sensenova'])
+            assert.equal(catalog.groups[0].models[0].name,'AYA QA')
+            alternate=true
+            const expanded=await ok('session/modelCatalog',guestA())
+            assert.ok(expanded.groups.some(g=>g.id==='qa-extra'&&g.models.some(m=>m.id==='vendor/alternate')))
+            alternate=false
+            const reduced=await ok('session/modelCatalog',guestA())
+            assert.deepEqual(reduced.groups.map(g=>g.id),['sensenova'])
+            console.log('NATIVE_HOST_DYNAMIC_REGISTRY=PASS')
+            const sa=await ok('session/create',guestA(),{request:{workspaceId:wa.value.workspace.workspaceId}})
+            const sb=await ok('session/create',guestB(),{request:{workspaceId:wb.value.workspace.workspaceId}})
+            assert.notEqual(sa.sessionId,sb.sessionId)
+            assert.ok((await ok('session/list',guestA(),{_request:{}})).items.some(i=>i.sessionId===sa.sessionId))
+            assert.ok(!(await ok('session/list',guestA(),{_request:{}})).items.some(i=>i.sessionId===sb.sessionId))
+            const prompt=(sessionId,text)=>({request:{sessionId,requestId:randomUUID(),mode:'queue',content:[{type:'text',text}]}})
+            assert.equal((await rpc('session/prompt',guestB(),prompt(sa.sessionId,'cross-tenant'))).ok,false)
+            assert.equal((await rpc('session/selectModel',guestA(),{request:{sessionId:sa.sessionId,provider:'not-allowed',model:'text'}})).ok,false)
+            async function reply(sessionId,marker){
+              for(let n=0;n<50;n++){
+                const page=await ok('session/page',guestA(),{request:{address:{kind:'session',sessionId},maxMessages:20}})
+                if(page.records?.some(r=>r.event?.type==='assistant/message'&&!r.event.data?.interrupted&&r.event.data?.message?.content?.some(b=>b.type==='text'&&b.text.includes(marker))&&r.event.data?.usage?.totalTokens===50))return
+                await sleep(200)
+              }
+              throw Error('Native response not found: '+marker)
+            }
+            // Actual page script contains the peer-bound renewal nonce.
+            const page=await request('/',guestA())
+            const leaseNonce=(await page.text()).match(/const nonce="([a-f0-9]{32})"/)?.[1]
+            assert.ok(leaseNonce,'public index did not include the lease script')
+            async function renew(assertion,nonce){
+              return fetch(origin+'/_aya_lease_v1',{headers:{'X-AYA-Harness-Assertion':assertion,'X-AYA-Page-Lease':nonce},signal:AbortSignal.timeout(3000)})
+            }
+            assert.equal((await renew(guestA(),leaseNonce)).status,204)
+            assert.equal((await renew(guestB(),leaseNonce)).status,409)
+            await ok('session/prompt',guestA(),prompt(sa.sessionId,'long synthetic turn'))
+            for(let i=0;i<30&&!longStarted;i++)await sleep(200)
+            assert.ok(longStarted,'long provider request did not start; relay dispatches='+relayDispatches+'; accounting rejections='+relayRejected)
+            // No session/page polling that could mask a broken lease. Renew
+            // through the exact browser heartbeat endpoint for >30 seconds.
+            for(let i=0;i<5;i++){await sleep(7000);assert.equal((await renew(guestA(),leaseNonce)).status,204)}
+            await reply(sa.sessionId,'QA-NATIVE-REPLY')
+            console.log('NATIVE_HOST_LONG_RELAY_TURN_LEASE=PASS')
+            policyPrompt='AYA-QA-PLAN-UPDATED'
+            await ok('session/prompt',guestA(),prompt(sa.sessionId,'second synthetic turn'))
+            await reply(sa.sessionId,'QA-UPDATED-REPLY')
+            assert.equal(quota.get('a'.repeat(48)),2)
+            assert.equal(quota.has('b'.repeat(48)),false)
+            assert.equal(longTurns,1)
+            assert.equal(relayDispatches,2)
+            assert.equal(relayRejected,0)
+            assert.equal(settlements.length,2)
+            assert.ok(settlements.every(x=>x.actual===50))
+            assert.equal((await rpc('session/prompt',guestA(),prompt(sa.sessionId,'must be denied'))).ok,false)
+            assert.equal((await rpc('session/page',guestB(),{request:{address:{kind:'session',sessionId:sa.sessionId},maxMessages:20}})).ok,false)
+            console.log('NATIVE_HOST_SESSION_QUOTA_PROMPT_SETTLEMENT=PASS')
+
+          }catch(error){
+            console.error(output.replace(/token=[^\s&]+/g,'token=[redacted]'))
+            throw error
+          }finally{
+            child.kill('SIGTERM')
+            await Promise.race([new Promise(r=>child.once('exit',r)),sleep(3000)])
+            if(child.exitCode===null)child.kill('SIGKILL')
+            policyServer.closeAllConnections()
+            await new Promise(resolve=>policyServer.close(resolve))
+            await rm(temp,{recursive:true,force:true})
+          }
+          NODE

@@ -1,0 +1,158 @@
+import { createPublicKey, randomBytes } from 'node:crypto'
+import { isAbsolute } from 'node:path'
+import { verifyPublicAssertion } from './public-assertion.mjs'
+import { publicWorkspaceBindings, ensurePublicWorkspace, publicWorkspacePath } from './public-workspace-policy.mjs'
+
+import { createNativePolicyClient, installPublicExecution } from './public-execution.mjs'
+import { installPublicSessionHooks, publicPromptSections } from './public-session-policy.mjs'
+
+export const name = 'aya-public-admission'
+export const inject = ['connection','connection.authentication','remoteAccess','workspaceRegistry',...(process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT==='true'?['llm','tools','systemPrompt']:[])]
+
+/** Public integration pilot. Deliberately not mounted in the existing owner
+ * Host. A restricted public profile must disable native token/owner auth and
+ * pass actual transport, storage and execution isolation QA before release. */
+export function apply(ctx) {
+  if(process.env.AYA_HARNESS_PUBLIC_READ_PILOT !== 'true') throw Error('AYA_PUBLIC_PILOT_DISABLED')
+  const root=process.env.AYA_HARNESS_PUBLIC_WORKSPACE_ROOT
+  const encoded=process.env.AYA_HARNESS_SSO_PUBLIC_KEY_B64
+  if(!root||!isAbsolute(root)||!encoded) throw Error('AYA_PUBLIC_CONFIG_INVALID')
+  const key=createPublicKey({key:Buffer.from(encoded,'base64'),format:'der',type:'spki'})
+  if(key.asymmetricKeyType!=='ed25519') throw Error('AYA_PUBLIC_CONFIG_INVALID')
+  const execution=process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT==='true'
+  const peers=new Map()
+  const idOf=p=>JSON.stringify([p.identityKind,p.subject])
+  function drop(id,entry){
+    if(peers.get(id)!==entry)return
+    peers.delete(id)
+    clearTimeout(entry.timer)
+    ctx.remoteAccess.invalidate(entry.peer.principal)
+    void entry.peer.dispose().catch(()=>undefined)
+  }
+  ctx.effect(()=>()=>{for(const [id,entry] of peers)drop(id,entry)},'aya-public: peer lifetime')
+  ctx.remoteAccess.registerPolicy('aya-user',{
+    bindings(principal){
+      const entry=peers.get(idOf(principal))
+      if(!entry||entry.peer.principal.plan!==principal.plan||entry.peer.signal.aborted)return []
+      const workspaces=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
+      return publicWorkspaceBindings(root,entry.claim,workspaces,Math.floor(Date.now()/1000),execution)
+    },
+  })
+  ctx.on('aya-public/workspace', async (principal,signal,next)=>{
+    if(principal.kind!=='aya-user')return next()
+    const entry=peers.get(idOf(principal))
+    if(!entry||entry.peer.principal!==principal||entry.peer.signal.aborted||entry.claim.expiresAt<=Math.floor(Date.now()/1000))return undefined
+    const workspace=await ensurePublicWorkspace(root,principal,ctx.workspaceRegistry,signal)
+    if(entry.peer.signal.aborted||peers.get(idOf(principal))!==entry)return undefined
+    ctx.remoteAccess.invalidate(principal)
+    return workspace
+  })
+  if(execution){
+    const client=createNativePolicyClient()
+    const entryFor=principal=>{const entry=peers.get(idOf(principal));return entry?.peer.principal===principal?entry:undefined}
+    function resolveIdentity(sessionId){
+      if(typeof sessionId!=='string'||!sessionId)return undefined
+      const workspaces=ctx.workspaceRegistry.list().filter(w=>w.sessionIds.includes(sessionId))
+      if(workspaces.length!==1)return undefined
+      for(const entry of peers.values()){
+        if(entry.peer.signal.aborted||entry.claim.expiresAt<=Math.floor(Date.now()/1000))continue
+        if(publicWorkspacePath(root,entry.claim)===workspaces[0].path)return {kind:entry.claim.identityKind,id:entry.claim.subject,clientIp:entry.clientIp}
+      }
+    }
+    const registry=installPublicExecution(ctx,resolveIdentity,client)
+    installPublicSessionHooks(ctx,root,entryFor,client,registry?.refresh)
+    ctx.on('system-prompt/assemble',async(_assembly,context,next)=>{
+      const current=await next()
+      if(!context.session)return current
+      const identity=resolveIdentity(context.session.id)
+      if(!identity)throw Error('AYA_NATIVE_SESSION_DENIED')
+      const policy=await client.policy({kind:identity.kind,id:identity.id},context.signal)
+      return {...current,sections:[...current.sections.filter(s=>s.name!=='aya:global'&&s.name!=='aya:plan'),...publicPromptSections(policy)]}
+    })
+    ctx.on('aya-public/output-limit',async(sessionId,signal,next)=>{
+      const identity=resolveIdentity(sessionId)
+      if(!identity)throw Error('AYA_NATIVE_SESSION_DENIED')
+      const policy=await client.policy({kind:identity.kind,id:identity.id},signal)
+      if(!Number.isSafeInteger(policy?.maxOutputTokens)||policy.maxOutputTokens<1||policy.maxOutputTokens>32768)throw Error('AYA_NATIVE_OUTPUT_LIMIT')
+      return policy.maxOutputTokens
+    })
+  }
+  // Keep the original 30-second signed assertion verification. A foreground
+  // page renews its Peer using fresh proxy admission; each upgraded socket
+  // independently expires at its own signed assertion, even if another tab
+  // continues to renew the same identity. Native reconnect then re-authenticates.
+  ctx.inject(['webServer'], webCtx=>{
+    const path='/_aya_lease_v1'
+    const sockets=new Map()
+    const dispose=webCtx.webServer.register({
+      kind:'exact',path,auth:'required',handler(req,res,peer){
+        const principal=peer?.principal
+        const entry=principal?.kind==='aya-user'?peers.get(idOf(principal)):undefined
+        const nonce=req.headers['x-aya-page-lease']
+        const ok=req.method==='GET'&&entry?.peer===peer&&!peer?.signal.aborted&&
+          typeof nonce==='string'&&nonce===entry?.nonce
+        res.writeHead(ok?204:req.method!=='GET'?405:409,{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+        res.end()
+      }
+    })
+    webCtx.effect(()=>()=>{
+      dispose()
+      for(const [socket,timer] of sockets){clearTimeout(timer);socket.destroy()}
+      sockets.clear()
+    },'aya-public: lease route and sockets')
+    webCtx.on('webserver/index-inject',(table,peer)=>{
+      const principal=peer?.principal
+      if(principal?.kind!=='aya-user')return
+      const entry=peers.get(idOf(principal))
+      if(entry?.peer!==peer)return
+      const nonce=JSON.stringify(entry.nonce)
+      table.push({kind:'script',placement:'body',text:
+        "(function(){let busy=false,stopped=false,timer;const nonce="+nonce+
+        ";function stop(){stopped=true;clearTimeout(timer);const b=document.createElement('button');b.textContent='Reconnect AYA SOFIA';b.style.cssText='position:fixed;z-index:2147483647;bottom:12px;right:12px;padding:12px;background:#fff;color:#111;border:1px solid #777;border-radius:8px';b.onclick=function(){location.reload()};document.body.append(b)}"+
+        "async function refresh(){if(stopped||busy)return;busy=true;clearTimeout(timer);try{const r=await fetch('/aya-public-harness/_aya_lease_v1',{method:'GET',credentials:'same-origin',cache:'no-store',redirect:'manual',headers:{'X-AYA-Page-Lease':nonce},signal:AbortSignal.timeout(5000)});if(r.status===401||r.status===403||r.status===409||r.type==='opaqueredirect'){stop();return}if(r.status!==204)throw Error('lease unavailable')}catch{}finally{busy=false;if(!stopped)timer=setTimeout(refresh,8000)}}"+
+        "document.addEventListener('visibilitychange',function(){if(!document.hidden)refresh()});window.addEventListener('online',refresh);refresh()})()"
+      })
+    })
+    webCtx.on('webserver/upgrade',async(req,socket,head,peer,next)=>{
+      if(peer?.principal?.kind!=='aya-user')return next()
+      const claim=verifyPublicAssertion(req.headers['x-aya-harness-assertion'],key)
+      if(!claim||idOf(claim)!==idOf(peer.principal)||claim.plan!==peer.principal.plan){socket.destroy();return}
+      const timer=setTimeout(()=>socket.destroy(),Math.max(0,claim.expiresAt*1000-Date.now()))
+      timer.unref()
+      sockets.set(socket,timer)
+      socket.once('close',()=>{clearTimeout(timer);sockets.delete(socket)})
+      try{await next()}catch{socket.destroy()}
+    })
+  })
+  ctx.connection.authentication.register({
+    authenticate(request){
+      if(request.signal?.aborted||request.socket?.destroyed)return undefined
+      const h=request.headers
+      const token=h instanceof Headers?h.get('x-aya-harness-assertion'):h?.['x-aya-harness-assertion']
+      const claim=verifyPublicAssertion(token,key)
+      if(!claim)return undefined
+      const clientIp=claim.clientIp
+      if(execution&&claim.identityKind==='guest'&&!clientIp)return undefined
+      const id=idOf(claim)
+      let entry=peers.get(id)
+      if(entry&&entry.claim.plan!==claim.plan&&claim.expiresAt<=entry.claim.expiresAt){drop(id,entry);return undefined}
+      if(entry&&(entry.peer.signal.aborted||entry.claim.plan!==claim.plan)){drop(id,entry);entry=undefined}
+      if(!entry){
+        if(peers.size>=128)return undefined
+        const principal=Object.freeze({kind:'aya-user',identityKind:claim.identityKind,subject:claim.subject,plan:claim.plan})
+        // The native browser needs the gateway readiness stream. The gateway's
+        // independent owner check forbids non-owner waterfall answers; broadcasts
+        // still require event-specific resource grants (none are added here).
+        entry={peer:ctx.connection.createPeer({principal,interactions:'answer'}),claim,timer:undefined,nonce:randomBytes(16).toString('hex')}
+        peers.set(id,entry)
+      }
+      // Older still-valid requests may not shorten an existing lease.
+      if(claim.expiresAt>=entry.claim.expiresAt){entry.claim=claim;entry.clientIp=clientIp}
+      clearTimeout(entry.timer)
+      const current=entry
+      entry.timer=setTimeout(()=>drop(id,current),Math.max(0,entry.claim.expiresAt*1000-Date.now()))
+      entry.timer.unref()
+      return entry.peer
+    },
+  })
+}

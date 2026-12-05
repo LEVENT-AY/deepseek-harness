@@ -13,7 +13,7 @@ import { canOpenNativePath, nativeFileManager, nativeFileApplications, openNativ
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
-import { Remote, RemoteError, TypertRemoteService, principalOf } from '@deepseek-ai/dsh-typert-protocol'
+import { Remote, RemoteError, TypertRemoteService, principalOf, type Principal } from '@deepseek-ai/dsh-typert-protocol'
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type {} from '@deepseek-ai/dsh-api-remote-access'
@@ -35,6 +35,7 @@ import { SessionMediaReferences } from './media-references.ts'
 import { ArchivedSessionGate } from './archived-session-gate.ts'
 import type {
   ModelCatalog,
+  ModelSelection,
   SessionWorkspacePathApplication,
   SessionAttachmentRequest,
   SessionAttachmentValue,
@@ -73,6 +74,28 @@ export { SessionFileReferences } from './file-references.ts'
 export { SessionSkillCatalog } from './skill-catalog.ts'
 
 declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /** Deployment-owned public session creation; no browser filesystem or preset authority.
+     * @mode waterfall
+     */
+    'aya-public/session-create'(principal: Principal, request: SessionCreateRequest, next: () => Promise<{request: SessionCreateRequest; selection: ModelSelection} | undefined>): Promise<{request: SessionCreateRequest; selection: ModelSelection} | undefined>
+    /** Refresh deployment-owned routes before building the native catalog.
+     * @mode waterfall
+     */
+    'aya-public/catalog-refresh'(principal: Principal, next: () => Promise<boolean>): Promise<boolean>
+    /** Deployment-owned catalog projection.
+     * @mode waterfall
+     */
+    'aya-public/catalog'(principal: Principal, catalog: ModelCatalog, next: () => Promise<ModelCatalog | undefined>): Promise<ModelCatalog | undefined>
+    /** Deployment-owned model authorization.
+     * @mode waterfall
+     */
+    'aya-public/model-select'(principal: Principal, request: SessionSelectModelRequest, next: () => Promise<boolean>): Promise<boolean>
+    /** Deployment-owned prompt admission.
+     * @mode waterfall
+     */
+    'aya-public/prompt'(principal: Principal, request: SessionPromptRequest, signal: AbortSignal, next: () => Promise<boolean>): Promise<boolean>
+  }
   interface Context {
     /** Host Session business API and Remote namespace owner. */
     sessionController: SessionController
@@ -277,8 +300,15 @@ export class SessionController extends TypertRemoteService {
    * @returns the created or reused Session identity and its preset when configured.
    */
   @Remote('create')
-  create(request: SessionCreateRequest): Promise<SessionCreateValue> {
-    return this.commands.create(request)
+  async create(request: SessionCreateRequest): Promise<SessionCreateValue> {
+    const principal = principalOf(this.ctx.invocation)
+    if (principal === undefined || String(principal.kind) !== 'aya-user') return this.commands.create(request)
+    const admission = await this.ctx.waterfall('aya-public/session-create', principal, request, () => Promise.resolve(undefined))
+    if (admission === undefined) throw new RemoteError('gateway/bad-request', 'Public session unavailable', {})
+    const created = await this.commands.create(admission.request)
+    await this.commands.selectModel({sessionId: created.sessionId, ...admission.selection}, false)
+    this.ctx.remoteAccess.invalidate(principal)
+    return created
   }
 
   /**
@@ -287,8 +317,11 @@ export class SessionController extends TypertRemoteService {
    * @returns the normalized selection installed for the Session, without waiting for default persistence.
    */
   @Remote('selectModel')
-  selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {
-    return this.commands.selectModel(request)
+  async selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {
+    const principal = principalOf(this.ctx.invocation)
+    if (principal === undefined || String(principal.kind) !== 'aya-user') return this.commands.selectModel(request)
+    if (!await this.ctx.waterfall('aya-public/model-select', principal, request, () => Promise.resolve(false))) throw new RemoteError('gateway/bad-request', 'Model unavailable for this plan', {})
+    return this.commands.selectModel(request, false)
   }
 
   /**
@@ -319,8 +352,14 @@ export class SessionController extends TypertRemoteService {
    * @returns provider-grouped models, the deployment default, and isolated provider failures.
    */
   @Remote('modelCatalog')
-  modelCatalog(): Promise<ModelCatalog> {
-    return buildModelCatalog(this.ctx)
+  async modelCatalog(): Promise<ModelCatalog> {
+    const principal = principalOf(this.ctx.invocation)
+    if (principal === undefined || String(principal.kind) !== 'aya-user') return buildModelCatalog(this.ctx)
+    if (!await this.ctx.waterfall('aya-public/catalog-refresh', principal, () => Promise.resolve(false))) throw new RemoteError('gateway/bad-request', 'Public catalog unavailable', {})
+    const catalog = await buildModelCatalog(this.ctx)
+    const filtered = await this.ctx.waterfall('aya-public/catalog', principal, catalog, () => Promise.resolve(undefined))
+    if (filtered === undefined) throw new RemoteError('gateway/bad-request', 'Public catalog unavailable', {})
+    return filtered
   }
 
   /**
@@ -452,6 +491,9 @@ export class SessionController extends TypertRemoteService {
     }
     // The caller is recorded only when it is not the owner, so owner messages keep their exact source.
     const principal = principalOf(this.ctx.invocation)
+    if (principal !== undefined && String(principal.kind) === 'aya-user') {
+      if (!await this.ctx.waterfall('aya-public/prompt', principal, request, signal, () => Promise.resolve(false))) throw new RemoteError('gateway/bad-request', 'Public prompt unavailable', {})
+    }
     const source: MessageSource = {
       kind: request.content.length === 0 ? 'retry' : 'user',
       rpcId: request.requestId,

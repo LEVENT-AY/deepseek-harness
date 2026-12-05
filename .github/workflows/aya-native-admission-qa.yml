@@ -1,0 +1,20 @@
+name: AYA native admission QA
+on:
+  pull_request:
+    paths:
+      - "integrations/aya-sso/**"
+      - ".github/workflows/aya-native-admission-qa.yml"
+permissions:
+  contents: read
+jobs:
+  assertions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24.22.3'
+      - run: node --test integrations/aya-sso/verify.test.mjs integrations/aya-sso/public-assertion.test.mjs integrations/aya-sso/public-workspace-policy.test.mjs integrations/aya-sso/public-admission.test.mjs integrations/aya-sso/public-execution.test.mjs integrations/aya-sso/public-session-policy.test.mjs

@@ -40,6 +40,15 @@ import { ReactLoopInbox, type InboxProjectionState } from './inbox.ts'
 import { RuntimeContextProjection } from './runtime-context.ts'
 import { AssistantStreamAttempt } from './assistant-stream.ts'
 
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /** Optional deployment output cap, resolved at each request preparation.
+     * @mode waterfall
+     */
+    'aya-public/output-limit'(sessionId: SessionId, signal: AbortSignal, next: () => Promise<number | undefined>): Promise<number | undefined>
+  }
+}
+
 /** Projected facts consumed by this driver; registration stays with the factory. */
 interface LoopProjections {
   /** Current model selection, including pending changes. */
@@ -619,15 +628,18 @@ export class ReactLoopAgent implements Agent {
     if (proposedConfig.reasoningEffort !== selection.reasoningEffort) {
       throw new Error(`agent "${this.id}": agent/request proposed reasoning effort "${proposedConfig.reasoningEffort ?? 'adapter default'}" after step preparation fixed "${selection.reasoningEffort ?? 'adapter default'}"; use agent.model.select() before step preparation`)
     }
+    const limit = await this.loopCtx.waterfall('aya-public/output-limit', session.id, signal, () => Promise.resolve(undefined))
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 32768)) throw new Error('Invalid deployment output limit')
+    const boundedConfig = limit === undefined ? proposedConfig : {...proposedConfig, maxTokens: limit}
     let config: LlmCallConfig
     let preparedCall: PreparedLlmCall | undefined
     try {
-      preparedCall = await this.loopCtx.llm.prepareCall(proposedConfig, signal)
+      preparedCall = await this.loopCtx.llm.prepareCall(boundedConfig, signal)
       config = preparedCall.config
     } catch (error: unknown) {
       // Middleware may serve an unregistered route; terminal dispatch still requires an adapter.
       if (!(error instanceof LlmError) || error.code !== 'NO_ADAPTER') throw error
-      config = proposedConfig
+      config = boundedConfig
     }
     signal.throwIfAborted()
     return { config, ...preparedCall === undefined ? {} : { preparedCall } }

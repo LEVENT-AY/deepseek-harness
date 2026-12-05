@@ -1,0 +1,38 @@
+# Restricted native text pilot, applied LAST to a separate public Host.
+# Never apply to the existing owner instance. Requires a distinct DSH_HOME.
+- id: authentication-token
+  disabled: true
+# Native desktop application opening is not a public text-chat capability.
+- id: ui-open-in-app
+  disabled: true
+- id: preset-standard
+  disabled: true
+- id: preset-ptc
+  disabled: true
+- id: preset-minimal
+  disabled: true
+- id: preset-cordis
+  disabled: true
+- id: agent-preset-registry
+  config:
+    default: aya-public-text
+- id: session-title-llm
+  disabled: true
+- id: llm-retry
+  disabled: true
+- id: session-telemetry-otel
+  disabled: true
+- id: harness-dev-context
+  disabled: true
+- id: system-prompt
+  config:
+    personaPrefix: You are AYA SOFIA, a helpful assistant.
+- insert:
+    - id: preset-aya-public-text
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: aya-public-text
+        order: 1
+        plugins: []
+    - id: aya-public-admission
+      name: /opt/aya-sso/public-admission.mjs
