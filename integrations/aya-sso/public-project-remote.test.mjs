@@ -1,0 +1,25 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {projectStorageKey} from './public-project-policy.mjs'
+import {projectRemoteBindings} from './public-project-remote.mjs'
+const now=1800000000,root='/srv/aya/projects'
+const a={kind:'aya-user',identityKind:'account',subject:'a',plan:'PRO',expiresAt:now+30}
+const b={...a,subject:'b'}
+const ids=['11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222','33333333-3333-4333-8333-333333333333']
+const projects=ids.map((id,i)=>({id,ownerKind:'account',ownerId:i===2?'b':'a',workspaceId:'w'+i,state:'active'}))
+const sessions=projects.map((p,i)=>({id:'s'+i,projectId:p.id,workspaceId:p.workspaceId,state:'active'}))
+const workspaces=projects.map((p,i)=>({id:p.workspaceId,path:root+'/'+projectStorageKey(p.ownerKind,p.ownerId,p.id),sessionIds:['s'+i]}))
+const snapshot={ownerKind:'account',ownerId:'a',plan:'PRO',validUntil:now+5,projects,sessions,artifacts:[]}
+const input={root,principal:a,snapshot,workspaces,now}
+const bindings=(patch={})=>projectRemoteBindings({...input,...patch})
+const granted=(patch={})=>bindings(patch).map(x=>x.resource.id).filter(Boolean)
+test('two owned projects only',()=>assert.deepEqual(granted(),['w0','s0','w1','s1']))
+test('other owner and guest cannot use snapshot',()=>{assert.deepEqual(granted({principal:b}),[]);assert.deepEqual(granted({principal:{...a,identityKind:'guest'}}),[])})
+test('plan change, expired snapshot or peer removes grants',()=>{assert.deepEqual(granted({principal:{...a,plan:'STARTER'}}),[]);assert.deepEqual(granted({now:now+5}),[]);assert.deepEqual(granted({principal:{...a,expiresAt:now}}),[])})
+test('native registry must match derived project storage path',()=>assert.deepEqual(granted({workspaces:workspaces.map((w,i)=>i===0?{...w,path:'/wrong'}:w)}),['w1','s1']))
+test('duplicate native workspace ID or path rejected',()=>{assert.deepEqual(granted({workspaces:[...workspaces,workspaces[0]]}),['w1','s1']);assert.deepEqual(granted({workspaces:[...workspaces,{...workspaces[0],id:'other'}]}),['w1','s1'])})
+test('native session must belong to exactly one workspace',()=>assert.deepEqual(granted({workspaces:workspaces.map((w,i)=>i===1?{...w,sessionIds:['s1','s0']}:w)}),['w0','w1','s1']))
+test('unregistered or archived session gets no grant',()=>{assert.deepEqual(granted({snapshot:{...snapshot,sessions:sessions.map((s,i)=>i===0?{...s,state:'archived'}:s)}}),['w0','w1','s1']);assert.deepEqual(granted({workspaces:workspaces.map((w,i)=>i===0?{...w,sessionIds:[]}:w)}),['w0','w1','s1'])})
+test('archived project removes all its grants',()=>assert.deepEqual(granted({snapshot:{...snapshot,projects:projects.map((p,i)=>i===0?{...p,state:'archived'}:p)}}),['w1','s1']))
+test('no tool execution, attachments, global lookup bypass or permission escalation',()=>{const all=bindings().flatMap(b=>b.role.actions);for(const action of ['session/attachment','session/prompt','session/create','session/cancel','workspace/create','terminal/execute','directoryPicker/list','session/selectModel','settings/update'])assert.ok(!all.includes(action));assert.ok(all.includes('session/events'));assert.equal(bindings().filter(b=>b.resource.kind==='global').length,1)})
+test('snapshot cannot substitute the verified principal or request',()=>assert.deepEqual(granted({snapshot:{...snapshot,principal:b,request:{action:'project/read',projectId:ids[2]},now:0}}),['w0','s0','w1','s1']))
