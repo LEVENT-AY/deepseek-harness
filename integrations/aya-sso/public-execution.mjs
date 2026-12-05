@@ -91,7 +91,7 @@ export function createNativePolicyClient(env=process.env){
    req.on('error',reject);req.end(body)
   })
  }
- return {async policy(identity,signal){return (await post('native-policy',identity,signal)).policy},reserve(body,signal){return post('native-reserve',body,signal)},settle(body){return post('native-settle',body)},relay:relayClient}
+ return {async policy(identity,signal){return (await post('native-policy',identity,signal)).policy},async projectSnapshot(identity,signal){return (await post('native-project-snapshot',identity,signal)).snapshot},reserve(body,signal){return post('native-reserve',body,signal)},settle(body){return post('native-settle',body)},relay:relayClient}
 }
 
 /** Bound text-only provider attempts at the final LLM seam. A reservation is
