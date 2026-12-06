@@ -159,3 +159,67 @@ export function createNativeToolGate({run,agent,definitions,authorize}){
  function close(){closed=true;grants.clear()}
  return {publish,guard,execute,close}
 }
+
+/** Private Host composition: one router for the dedicated agent-only context.
+ * Admission, isolated execution-world construction, metering and stop proof
+ * remain the caller's responsibility. Never install in the public text Host.
+ * A closing session keeps its slot until Native reports idle; the world/lease
+ * owner must independently prove worker stop before admitting a new task.
+ */
+export function createNativeAgentRunRouter({isAgentLoopRequest,maxRuns=2}){
+ if(typeof isAgentLoopRequest!=='function'||!Number.isSafeInteger(maxRuns)||maxRuns<1||maxRuns>32)return deny()
+ const entries=new Map()
+ function register({run,agent,definitions,authorize,dispatch}){
+  const id=run?.scope?.sessionId
+  if(!validId(id)||entries.has(id)||entries.size>=maxRuns||typeof agent?.whenIdle!=='function'||
+   !(run.signal instanceof AbortSignal)||run.signal.aborted||typeof dispatch!=='function'||typeof authorize!=='function')return deny()
+  const controller=new AbortController()
+  const bound={...run,scope:structuredClone(run.scope),profile:structuredClone(run.profile),signal:AbortSignal.any([run.signal,controller.signal])}
+  const gate=createNativeToolGate({run:bound,agent,definitions,authorize:(_bound,signal)=>authorize(run,signal)})
+  const entry={gate,signal:bound.signal,active:false,closing:false}
+  const live=()=>entries.get(id)===entry&&!entry.closing&&!entry.signal.aborted
+  entry.stream=createTrustedNativeAgentStream({
+   isAgentLoopRequest,
+   async resolveRun(sessionId){if(sessionId!==id||!live())return deny();return bound},
+   async *dispatch(_bound,body,signal){
+    const fused=AbortSignal.any([signal,bound.signal])
+    fused.throwIfAborted()
+    for await(const chunk of dispatch(run,body,fused)){fused.throwIfAborted();yield chunk}
+    fused.throwIfAborted()
+   },
+   toolGate:gate
+  })
+  entries.set(id,entry)
+  let closing
+  return {close(){
+   if(closing)return closing
+   entry.closing=true
+   gate.close()
+   controller.abort(Error('AYA_NATIVE_AGENT_RUN_CLOSED'))
+   closing=(async()=>{await agent.whenIdle();if(entries.get(id)===entry&&!entry.active)entries.delete(id);else deny()})()
+   return closing
+  }}
+ }
+ async function* stream(options){
+  if(!isAgentLoopRequest(options))return deny()
+  const entry=entries.get(options.sessionId)
+  if(!entry||entry.closing||entry.signal.aborted||entry.active)return deny()
+  entry.active=true
+  try{
+   for await(const chunk of entry.stream(options)){
+    entry.signal.throwIfAborted()
+    yield chunk
+   }
+  }finally{entry.active=false}
+ }
+ function guard(exec){
+  const entry=entries.get(exec?.agent?.session?.id)
+  return entry&&!entry.closing&&!entry.signal.aborted?entry.gate.guard(exec):'AYA_NATIVE_TOOL_NOT_AUTHORIZED'
+ }
+ async function execute(exec,next){
+  const entry=entries.get(exec?.agent?.session?.id)
+  if(!entry||entry.closing||entry.signal.aborted)return deny()
+  return entry.gate.execute(exec,next)
+ }
+ return {register,stream,guard,execute}
+}
