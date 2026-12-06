@@ -1,0 +1,103 @@
+/** Single public task-mode transcript. Native private history is authoritative;
+ * the old public text composer is not mounted in this deployment mode.
+ * No local storage, no raw HTML, no automatic resubmission. */
+import { useEffect, useRef, useState } from 'react'
+import { AyaPublicArtifacts } from './AyaPublicArtifacts.tsx'
+import css from './AyaPowerConversation.module.css'
+const path='/api/ai-builder/v5/harness/power-task'
+const maxFile=2*1024*1024,maxTotal=4*1024*1024
+type Message={role:'user'|'assistant';text:string}
+type History={messages:Message[];model:string|null;canSubmit:boolean;canUpload:boolean;canCreate:boolean}
+const copy={
+ en:{you:'You',assistant:'AYA SOFIA',prompt:'What would you like to do?',send:'Send',stop:'Stop',working:'Working…',loading:'Loading conversation…',retry:'Refresh',failed:'Unable to complete or confirm the request. Refresh before trying again.',unavailable:'The agent is not available for this plan.',attach:'Attach files',create:'Downloadable result',invalid:'Up to four supported files, 2 MB each and 4 MB total.',empty:'Start a conversation',remove:'Remove'},
+ ar:{you:'أنت',assistant:'AYA SOFIA',prompt:'بماذا تريد أن أساعدك؟',send:'إرسال',stop:'إيقاف',working:'جارٍ التنفيذ…',loading:'جارٍ تحميل المحادثة…',retry:'تحديث',failed:'تعذّر إكمال الطلب أو تأكيده. حدّث المحادثة قبل المحاولة مرة أخرى.',unavailable:'الوكيل غير متاح لهذه الباقة.',attach:'إرفاق ملفات',create:'نتيجة قابلة للتنزيل',invalid:'حتى أربعة ملفات مدعومة، 2 ميغابايت لكل ملف و4 ميغابايت إجمالاً.',empty:'ابدأ محادثة',remove:'إزالة'},
+ tr:{you:'Siz',assistant:'AYA SOFIA',prompt:'Size nasıl yardımcı olabilirim?',send:'Gönder',stop:'Durdur',working:'Çalışıyor…',loading:'Sohbet yükleniyor…',retry:'Yenile',failed:'İstek tamamlanamadı veya doğrulanamadı. Tekrar denemeden önce yenileyin.',unavailable:'Bu pakette ajan kullanılamıyor.',attach:'Dosya ekle',create:'İndirilebilir sonuç',invalid:'En fazla dört desteklenen dosya, her biri 2 MB ve toplam 4 MB.',empty:'Sohbet başlat',remove:'Kaldır'},
+}
+export function isAyaPowerConversation(){return (globalThis as {__AYA_POWER_BROWSER_TASK__?:unknown}).__AYA_POWER_BROWSER_TASK__===true}
+const obj=(x:unknown):x is Record<string,unknown>=>typeof x==='object'&&x!==null&&!Array.isArray(x)
+const size=(s:string)=>new TextEncoder().encode(s).length
+function parseHistory(x:unknown,sessionId:string):History {
+ if(!obj(x)||x.ok!==true||x.sessionId!==sessionId||!Array.isArray(x.messages)||x.messages.length>128||!(x.model===null||typeof x.model==='string'&&/^harness:[A-Za-z0-9._-]+\/[A-Za-z0-9._:/+-]+$/.test(x.model))||typeof x.canSubmit!=='boolean'||typeof x.canUpload!=='boolean'||typeof x.canCreate!=='boolean')throw Error('AYA_HISTORY')
+ let bytes=0
+ const messages=x.messages.map(m=>{
+  if(!obj(m)||m.role!=='user'&&m.role!=='assistant'||typeof m.text!=='string'||!m.text.trim()||size(m.text)>256*1024||(bytes+=size(m.text))>1024*1024)throw Error('AYA_HISTORY')
+  return {role:m.role,text:m.text} as Message
+ })
+ return {messages,model:x.model,canSubmit:x.canSubmit&&x.model!==null,canUpload:x.canUpload,canCreate:x.canCreate}
+}
+async function json(r:Response){
+ if(!r.ok||!r.body||!r.headers.get('content-type')?.startsWith('application/json'))throw Error('AYA_RESPONSE')
+ const reader=r.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true})
+ let count=0,text=''
+ try{for(;;){const c=await reader.read();if(c.done)break;count+=c.value.byteLength;if(count>7*1024*1024)throw Error('AYA_RESPONSE');text+=decoder.decode(c.value,{stream:true})}
+ return JSON.parse(text+decoder.decode()) as unknown
+ }finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
+}
+function validFiles(files:File[]){return files.length<=4&&files.reduce((n,f)=>n+f.size,0)<=maxTotal&&files.every(f=>f.size>0&&f.size<=maxFile&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(f.name)&&!f.name.includes('..')&&/\.(pdf|docx|xlsx|txt|csv)$/i.test(f.name))}
+async function encode(file:File){
+ const bytes=new Uint8Array(await file.arrayBuffer())
+ if(bytes.length!==file.size||bytes.length>maxFile)throw Error('AYA_FILE')
+ let text=''
+ for(let i=0;i<bytes.length;i+=8192)text+=String.fromCharCode(...bytes.subarray(i,i+8192))
+ return {fileName:file.name,base64:btoa(text)}
+}
+export function AyaPowerConversation({sessionId}:{sessionId:string}){
+ const lang=document.documentElement.lang.split('-')[0],words=lang==='ar'?copy.ar:lang==='tr'?copy.tr:copy.en
+ const [history,setHistory]=useState<History|null>(null),[loading,setLoading]=useState(true),[revision,setRevision]=useState(0)
+ const [prompt,setPrompt]=useState(''),[files,setFiles]=useState<File[]>([]),[create,setCreate]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('')
+ const running=useRef<AbortController|null>(null),mounted=useRef(true)
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;running.current?.abort()}},[])
+ useEffect(()=>{
+  const controller=new AbortController();let active=true
+  setLoading(true)
+  const timeout=window.setTimeout(()=>controller.abort(),15000)
+  void (async()=>{
+   try{
+    const value=parseHistory(await json(await fetch(path+'?sessionId='+encodeURIComponent(sessionId),{credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal})),sessionId)
+    if(active&&!controller.signal.aborted){setHistory(value);if(!value.canUpload)setFiles([]);if(!value.canCreate)setCreate(false)}
+   }catch{if(active){setHistory(null);setError(words.failed)}}
+   finally{window.clearTimeout(timeout);if(active)setLoading(false)}
+  })()
+  return()=>{active=false;window.clearTimeout(timeout);controller.abort()}
+ },[sessionId,revision,words.failed])
+ async function send(){
+  if(running.current||loading||!history?.canSubmit||!history.model||!prompt.trim()||size(prompt)>120000||!validFiles(files)||files.length&&!history.canUpload||create&&!history.canCreate)return
+  const controller=new AbortController();running.current=controller;setBusy(true);setError('')
+  const taskId=crypto.randomUUID(),submitted=prompt
+  try{
+   const encoded=await Promise.all(files.map(encode))
+   controller.signal.throwIfAborted()
+   const result=await json(await fetch(path,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId,taskId,model:history.model,prompt:submitted,deliverFiles:create,files:encoded})}))
+   if(!obj(result)||result.ok!==true||result.taskId!==taskId||result.state!=='worker-exited'||typeof result.finalText!=='string'||!result.finalText.trim()||size(result.finalText)>256*1024)throw Error('AYA_TASK')
+   if(mounted.current&&!controller.signal.aborted){setPrompt('');setFiles([]);setCreate(false)}
+  }catch{if(mounted.current)setError(words.failed)}
+  finally{
+   if(running.current===controller)running.current=null
+   if(mounted.current){setBusy(false);setRevision(n=>n+1)}
+  }
+ }
+ return <section className={css.root} data-aya-power-conversation="" dir={lang==='ar'?'rtl':undefined}>
+  <div className={css.history} aria-live="polite">
+   {loading&&<p role="status">{words.loading}</p>}
+   {!loading&&history?.messages.length===0&&<p className={css.empty}>{words.empty}</p>}
+   {history?.messages.map((message,index)=><article key={index} className={message.role==='user'?css.user:css.assistant}>
+    <strong>{message.role==='user'?words.you:words.assistant}</strong><div dir="auto">{message.text}</div>
+   </article>)}
+   {busy&&<p role="status">{words.working}</p>}
+   {error&&<p role="alert">{error}</p>}
+  </div>
+  <AyaPublicArtifacts sessionId={sessionId} running={busy}/>
+  <form className={css.composer} onSubmit={event=>{event.preventDefault();void send()}}>
+   {!loading&&history&&!history.canSubmit&&<p>{words.unavailable}</p>}
+   <textarea aria-label={words.prompt} placeholder={words.prompt} dir="auto" value={prompt} disabled={busy||loading||!history?.canSubmit} onChange={event=>setPrompt(event.currentTarget.value)} rows={3}/>
+   {files.length>0&&<div className={css.controls}>{files.map((file,index)=><button type="button" key={index} disabled={busy} onClick={()=>setFiles(f=>f.filter((_,i)=>i!==index))}>{words.remove}: {file.name}</button>)}</div>}
+   <div className={css.controls}>
+    {history?.canUpload&&<label>{words.attach}<input type="file" aria-label={words.attach} multiple accept=".pdf,.docx,.xlsx,.txt,.csv" disabled={busy||loading||!history.canSubmit} onChange={event=>{const selected=Array.from(event.currentTarget.files??[]);event.currentTarget.value='';if(validFiles(selected)){setFiles(selected);setError('')}else setError(words.invalid)}}/></label>}
+    {history?.canCreate&&<label><input type="checkbox" checked={create} disabled={busy||loading||!history.canSubmit} onChange={event=>setCreate(event.currentTarget.checked)}/>{words.create}</label>}
+    {history?.model&&<span className={css.model} dir="ltr">{history.model.slice(8)}</span>}
+    {busy?<button type="button" onClick={()=>running.current?.abort()}>{words.stop}</button>:<button type="submit" disabled={loading||!history?.canSubmit||!prompt.trim()||size(prompt)>120000}>{words.send}</button>}
+    <button type="button" disabled={busy||loading} onClick={()=>{setError('');setRevision(n=>n+1)}}>{words.retry}</button>
+   </div>
+  </form>
+ </section>
+}

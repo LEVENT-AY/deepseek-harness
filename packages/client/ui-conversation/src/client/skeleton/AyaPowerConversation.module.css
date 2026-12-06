@@ -1,0 +1,18 @@
+.root { width: min(100% - 32px, 760px); margin: 16px auto; display: grid; gap: 16px; min-width: 0; box-sizing: border-box; }
+.history { display: grid; gap: 22px; min-width: 0; }
+.history article { min-width: 0; max-width: 100%; display: grid; gap: 8px; }
+.history article strong { font-size: 12px; opacity: .75; }
+.history article div { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.user { justify-self: end; width: fit-content; max-width: min(85%, 620px) !important; border: 1px solid var(--dsw-alias-border-l3); border-radius: 16px; padding: 12px 16px; }
+.assistant { padding: 8px 4px; }
+.empty { text-align: center; margin: 40px 0; font-size: 20px; }
+.composer { position: sticky; bottom: 8px; display: grid; gap: 10px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); border: 1px solid var(--dsw-alias-border-l3); border-radius: 18px; padding: 12px; box-shadow: var(--dsw-elevation-prominent); }
+.composer textarea { border: 0; outline: none; background: transparent; color: inherit; font: inherit; width: 100%; resize: vertical; box-sizing: border-box; min-height: 72px; }
+.composer textarea:focus-visible { outline: 1px solid currentColor; border-radius: 6px; }
+.controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.controls button,.controls label { font: inherit; font-size: 12px; color: inherit; background: transparent; border: 1px solid var(--dsw-alias-border-l3); padding: 6px 10px; border-radius: 8px; max-width: 100%; overflow-wrap: anywhere; }
+.controls label { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.controls input[type=file] { max-width: 100%; width: 180px; font-size: 11px; }
+.controls button:not(:disabled) { cursor: pointer; }
+.controls button:disabled { opacity: .45; }
+.model { font-size: 12px; opacity: .75; overflow-wrap: anywhere; }

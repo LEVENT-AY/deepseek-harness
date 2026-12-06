@@ -6,6 +6,8 @@ on:
       - 'packages/client/ui-conversation/src/client/skeleton/aya-public-artifacts.ts'
       - 'packages/client/ui-conversation/src/client/skeleton/AyaPublicArtifacts*'
       - 'packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx'
+      - 'packages/client/ui-conversation/src/client/skeleton/AyaPowerConversation*'
+      - 'packages/client/ui-conversation/tests/aya-power-conversation.client.spec.tsx'
       - 'packages/client/ui-conversation/tests/aya-public-artifacts.node.test.client.ts'
       - 'packages/client/ui-conversation/tests/aya-public-artifacts.client.spec.tsx'
       - '.github/workflows/aya-power-artifact-presentation-qa.yml'
@@ -38,4 +40,4 @@ jobs:
         with:
           version: '11.28.5'
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run packages/client/ui-conversation/tests/aya-public-artifacts.client.spec.tsx
+      - run: pnpm exec vitest run packages/client/ui-conversation/tests/aya-public-artifacts.client.spec.tsx packages/client/ui-conversation/tests/aya-power-conversation.client.spec.tsx

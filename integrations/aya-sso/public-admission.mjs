@@ -35,6 +35,10 @@ export function apply(ctx) {
   if(projectModels&&(!sessionProvision||!projectClient?.relay))throw Error('AYA_POWER_MODEL_CONFIG')
   const projectText=process.env.AYA_HARNESS_POWER_TEXT_PILOT==='true'
   if(projectText&&!projectModels)throw Error('AYA_POWER_TEXT_CONFIG')
+  const browserTask=process.env.AYA_HARNESS_POWER_BROWSER_TASK_PILOT==='true'
+  // Exactly one writer for a public session. Browser task mode uses the
+  // separately authorized private Native history, never the local text agent.
+  if(browserTask&&(!projectModels||projectText||execution))throw Error('AYA_POWER_BROWSER_TASK_CONFIG')
   const coordinator=projectBootstrap?createPowerProvisionCoordinator({root,registry:ctx.workspaceRegistry}):undefined
   const peers=new Map()
   const idOf=p=>JSON.stringify([p.identityKind,p.subject])
@@ -302,6 +306,7 @@ export function apply(ctx) {
       if(principal?.kind!=='aya-user')return
       const entry=peers.get(idOf(principal))
       if(entry?.peer!==peer)return
+      if(browserTask)table.push({kind:'global',name:'__AYA_POWER_BROWSER_TASK__',value:true})
       const nonce=JSON.stringify(entry.nonce)
       table.push({kind:'script',placement:'body',text:
         "(function(){let busy=false,stopped=false,timer;const nonce="+nonce+
