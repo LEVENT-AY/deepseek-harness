@@ -186,6 +186,24 @@ describe('AYA durable private Native Host over replacement Docker workers',()=>{
    expect(await readPrivateNativeHistory(read)).toEqual([{role:'user',text:'Create durable file'},{role:'assistant',text:'First turn complete'},{role:'user',text:'Read my durable file'},{role:'assistant',text:'Second turn complete'}])
    expect(await readPrivateNativeHistory({...read,storageKey:'d'.repeat(64)})).toEqual([])
    await expect(readPrivateNativeHistory({...read,authorize:async()=>false})).rejects.toThrow('DENIED')
+   // A different approved profile must continue the same canonical history,
+   // not create a parallel transcript or silently use the previous model.
+   await second.cleanup(true);second=undefined
+   second=await world('durable',retainedVolume)
+   const switchedProfile={...profile,model:'mock-alternate'}
+   calls=0
+   const switched=await executePrivateNativeHost({...base,profile:switchedProfile,...second.transport,prompt:'Continue with the alternate model',async *dispatch(body:any){
+    calls++
+    expect(body.provider).toBe(switchedProfile.provider)
+    expect(body.model).toBe(switchedProfile.model)
+    expect(body.messages.filter((m:any)=>m.role==='user'&&!m.runtimeContext).map((m:any)=>m.content[0].text)).toEqual(['Create durable file','Read my durable file','Continue with the alternate model'])
+    expect(body.messages.some((m:any)=>m.role==='assistant'&&m.content.some((b:any)=>b.text==='Second turn complete'))).toBe(true)
+    yield* textResponse('Alternate model complete')
+   }})
+   expect(calls).toBe(1)
+   expect(switched).toEqual({finalText:'Alternate model complete'})
+   expect(await readPrivateNativeHistory(read)).toEqual([{role:'user',text:'Create durable file'},{role:'assistant',text:'First turn complete'},{role:'user',text:'Read my durable file'},{role:'assistant',text:'Second turn complete'},{role:'user',text:'Continue with the alternate model'},{role:'assistant',text:'Alternate model complete'}])
+   console.log('AYA_NATIVE_CANONICAL_MODEL_SWITCH=PASS')
    await second.cleanup();second=undefined;retainedVolume=undefined
   }finally{
    try{await Promise.all([seed?.cleanup(),first?.cleanup(),second?.cleanup()])}finally{
