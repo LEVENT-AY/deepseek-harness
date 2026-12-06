@@ -4,6 +4,8 @@ on:
     branches: [aya-power-project-policy-20261205]
     paths:
       - 'integrations/aya-sso/public-agent-projection*'
+      - 'integrations/aya-sso/private-agent-host.mjs'
+      - 'packages/ssh/ssh/src/index.ts'
       - 'packages/llm/llm/src/call-config.ts'
       - 'packages/core/agent-loop/tests/aya-power-native-gate.spec.ts'
       - 'packages/ssh/ssh/src/aya-*'
@@ -53,6 +55,7 @@ jobs:
         with:
           version: '11.28.5'
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run build:native-system
       - run: docker pull node:24-bookworm
       - run: pnpm exec vitest run packages/ssh/ssh/tests/aya-docker-world.spec.ts
         env:

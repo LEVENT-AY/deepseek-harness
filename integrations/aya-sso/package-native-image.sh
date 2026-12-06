@@ -5,6 +5,7 @@ set -euo pipefail
 context=/tmp/aya-native-image
 mkdir -p "$context/integrations" "$context/aya-power-world"
 cp packages/ssh/ssh/src/aya-stream-bridge.mjs "$context/aya-power-world/stream-bridge.mjs"
+cp integrations/aya-sso/{private-agent-host,public-agent-projection}.mjs "$context/aya-power-world/"
 cp integrations/aya-sso/public-{admission,assertion,execution,session-policy,workspace-policy,project-policy,project-remote,project-resource,project-provision,project-coordinator}.mjs "$context/integrations/"
 cp integrations/aya-sso/public-profile.patch.yml "$context/integrations/"
 python3 - <<'PY'

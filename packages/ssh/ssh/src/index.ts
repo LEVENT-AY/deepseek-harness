@@ -329,3 +329,6 @@ export class SshConnection extends Service {
 }
 
 export default SshConnection
+
+// Private AYA execution-world transport; no public endpoint or plugin.
+export { createAyaAttachedConnection, AYA_EXECUTION_WORKSPACE } from './aya-attached-connection.ts'

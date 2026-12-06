@@ -4,6 +4,10 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { mkdtemp,rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { executePrivateNativeHost } from '../../../../integrations/aya-sso/private-agent-host.mjs'
 import { resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { describe, it, expect } from 'vitest'
@@ -35,25 +39,25 @@ function channel(args: string[]) {
   child.on('error', () => child.stdout.destroy())
   return {stdout:child.stdout,stdin:child.stdin,close:()=>{child.stdin.destroy();child.stdout.destroy();child.kill()}}
 }
-async function world(label: string) {
+async function world(label: string, previousVolume?:string) {
   const name = 'aya-world-qa-' + randomUUID()
-  const volume = name + '-data'
+  const volume = previousVolume ?? name + '-data'
   const ctx = new Context()
   const ctl = new AbortController()
   let connection: ReturnType<typeof createAyaAttachedConnection> | undefined
-  const cleanup = async () => {
+  const cleanup = async (keepVolume=false) => {
     try { await ctx.fiber.dispose() } finally {
       try { await connection?.dispose() } finally {
         ctl.abort()
         docker('rm','-f',name)
-        docker('volume','rm',volume)
+        if(!keepVolume)docker('volume','rm',volume)
       }
     }
   }
-  docker('volume','create',volume)
+  if(!previousVolume)docker('volume','create',volume)
   try {
     // Only the disposable fixture volume; prepare non-root ownership.
-    docker('run','--rm','--network','none','-v',volume+':'+root,image,'chown','1000:1000',root)
+    if(!previousVolume)docker('run','--rm','--network','none','-v',volume+':'+root,image,'chown','1000:1000',root)
     docker('create','--name',name,'--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
       '--memory','768m','--memory-swap','768m','--pids-limit','128','--user','1000:1000',
       '--tmpfs','/tmp:rw,nosuid,nodev,size=128m,mode=1777','--tmpfs','/data:rw,nosuid,nodev,size=128m,mode=1777',
@@ -61,12 +65,9 @@ async function world(label: string) {
       '--mount','type=bind,source='+source+',target=/opt/aya-native,readonly',
       '--workdir',root,'--env','HOME=/data','--interactive',image,
       'node','/opt/aya-native/node_modules/tsx/dist/cli.mjs','--tsconfig','/opt/aya-native/tsconfig.base.json','/opt/aya-native/'+helper)
-    connection = createAyaAttachedConnection({
-      admin:channel(['start','-ai',name]),
-      openStream:path=>channel(['exec','-i',name,'node','/opt/aya-native/'+bridge,path]),
-      helperHash:createHash('sha256').update(readFileSync(resolve(source,helper))).digest('hex'),
-      signal:ctl.signal,
-    })
+    const transport={admin:channel(['start','-ai',name]),openStream:(path:string)=>channel(['exec','-i',name,'node','/opt/aya-native/'+bridge,path]),helperHash:createHash('sha256').update(readFileSync(resolve(source,helper))).digest('hex'),signal:ctl.signal}
+    if(label==='durable')return {transport,volume,name,cleanup}
+    connection = createAyaAttachedConnection(transport)
     await connection.ready
     ctx.provide('ssh',connection as never)
     await mountAgentLoopTestDependencies(ctx)
@@ -81,7 +82,7 @@ async function world(label: string) {
     await ctx.plugin(AgentLoop,{agents:[]})
     const target=await ctx.fs.resolve(root+'/index.html')
     await ctx.fs.writeText(target,'<h1>'+label+'</h1>',{kind:'createIfAbsent'})
-    return {ctx,connection,target,name,cleanup}
+    return {ctx,connection,target,name,cleanup,transport,volume}
   } catch(error) { await cleanup(); throw error }
 }
 describe('AYA Native execution world over network-none Docker',()=>{
@@ -90,6 +91,7 @@ describe('AYA Native execution world over network-none Docker',()=>{
     let b: Awaited<ReturnType<typeof world>> | undefined
     try {
       a=await world('A');b=await world('B')
+      if(!a.ctx||!b.ctx)throw Error('missing source world')
       const run=async(w:NonNullable<typeof a>,label:string)=>{
         const executable=await w.ctx.subprocess.resolveExecutable('node')
         const handle=w.ctx.subprocess.spawn({argv:[executable,'-e','const f=require("node:fs");const os=require("node:os");process.stdout.write(JSON.stringify({html:f.readFileSync("index.html","utf8"),network:Object.keys(os.networkInterfaces()),uid:process.getuid(),docker:f.existsSync("/var/run/docker.sock")}))'],cwd:root,
@@ -143,4 +145,47 @@ describe('AYA Native execution world over network-none Docker',()=>{
       await Promise.all([native(a,'A'),native(b,'B')])
     }finally{await Promise.allSettled([a?.cleanup(),b?.cleanup()]).then(results=>{for(const r of results)if(r.status==='rejected')throw r.reason})}
   },120_000)
+})
+
+describe('AYA durable private Native Host over replacement Docker workers',()=>{
+ it('resumes the same native JSONL session after Host and worker teardown',async()=>{
+  const stateRoot=await mkdtemp(join(tmpdir(),'aya-host-state-'))
+  let seed:Awaited<ReturnType<typeof world>>|undefined,first:Awaited<ReturnType<typeof world>>|undefined,second:Awaited<ReturnType<typeof world>>|undefined
+  let retainedVolume:string|undefined
+  try{
+   // Derive the trusted profile from the same installed Native definitions.
+   seed=await world('schema')
+   const ctx=seed.ctx!
+   const profile={provider:'mock',model:'mock',contextWindow:32768,maxOutputTokens:512,tools:[...ctx.tools.getAll()].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).map(d=>({name:d.name,description:d.description,parameters:d.parameters}))}
+   await seed.cleanup();seed=undefined
+   const scope={projectId:'project_durable',workspaceId:'workspace_durable',sessionId:'session_durable'}
+   const base={stateRoot,storageKey:'a'.repeat(64),scope,profile,authorize:async()=>true,maxToolCalls:3}
+   first=await world('durable')
+   let calls=0
+   await executePrivateNativeHost({...base,...first.transport,prompt:'Create durable file',async *dispatch(body:any){
+    calls++
+    if(calls===1)yield* toolCallResponse('durable-write','write',{file_path:root+'/persist.txt',content:'DURABLE_NATIVE_DATA'})
+    else {expect(body.messages.at(-1).isError).toBe(false);yield* textResponse('First turn complete')}
+   }})
+   expect(calls).toBe(2)
+   retainedVolume=first.volume
+   await first.cleanup(true);first=undefined
+   second=await world('durable',retainedVolume)
+   calls=0
+   await executePrivateNativeHost({...base,...second.transport,prompt:'Read my durable file',async *dispatch(body:any){
+    calls++
+    expect(body.messages.some((m:any)=>m.role==='assistant'&&m.content.some((b:any)=>b.text==='First turn complete'))).toBe(true)
+    expect(body.messages.filter((m:any)=>m.role==='user'&&!m.runtimeContext).map((m:any)=>m.content[0].text)).toEqual(['Create durable file','Read my durable file'])
+    if(calls===1)yield* toolCallResponse('durable-read','read',{file_path:root+'/persist.txt'})
+    else {expect(body.messages.at(-1).isError).toBe(false);expect(JSON.stringify(body.messages.at(-1).content)).toContain('DURABLE_NATIVE_DATA');yield* textResponse('Second turn complete')}
+   }})
+   expect(calls).toBe(2)
+   await second.cleanup();second=undefined;retainedVolume=undefined
+  }finally{
+   try{await Promise.all([seed?.cleanup(),first?.cleanup(),second?.cleanup()])}finally{
+    if(retainedVolume&&!second)docker('volume','rm',retainedVolume)
+    await rm(stateRoot,{recursive:true,force:true})
+   }
+  }
+ },120_000)
 })

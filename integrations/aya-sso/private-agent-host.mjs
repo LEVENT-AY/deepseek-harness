@@ -1,0 +1,148 @@
+/** Private trusted Host composition. Never mount inside the public text
+ * profile or in the project worker. The supervisor owns admission, the fixed
+ * worker image/transport, metering, project storage key and final stop proof.
+ * Only the Host stores Native JSONL events; never mount stateRoot into Docker. */
+import { mkdir, lstat, realpath } from 'node:fs/promises'
+import { isAbsolute, join, resolve } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import LlmRuntime, { LlmAdapter, createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import SessionStore from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import Tools from '@deepseek-ai/dsh-tools'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
+import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
+import { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
+import { SshFileSystem } from '@deepseek-ai/dsh-fs-ssh'
+import { SshSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-ssh'
+import { createAyaAttachedConnection, AYA_EXECUTION_WORKSPACE } from '@deepseek-ai/dsh-ssh'
+import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
+import { LocalBashExecutor } from '@deepseek-ai/dsh-bash-local'
+import { ShellEnvRegistry } from '@deepseek-ai/dsh-shell-env'
+import * as ToolFs from '@deepseek-ai/dsh-tool-fs'
+import * as ToolBash from '@deepseek-ai/dsh-tool-bash'
+import { createNativeAgentRunRouter } from './public-agent-projection.mjs'
+
+const deny=()=>{throw Error('AYA_PRIVATE_NATIVE_HOST_DENIED')}
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x)
+const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)
+const root=AYA_EXECUTION_WORKSPACE
+const sorted=defs=>[...defs].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)
+
+/** Only a preconfigured trusted absolute directory may own session logs.
+ * Use a project key derived from authenticated owner+project coordinates;
+ * there is no browser/worker path input. Reject links and unsafe permissions. */
+async function projectState(stateRoot,storageKey){
+ if(typeof stateRoot!=='string'||!isAbsolute(stateRoot)||!hash(storageKey))return deny()
+ const base=resolve(stateRoot)
+ const info=await lstat(base)
+ if(!info.isDirectory()||info.isSymbolicLink()||await realpath(base)!==base||(info.mode&0o077)!==0)return deny()
+ const directory=join(base,storageKey)
+ try{await mkdir(directory,{mode:0o700})}catch(error){if(error?.code!=='EEXIST')throw error}
+ const child=await lstat(directory)
+ if(!child.isDirectory()||child.isSymbolicLink()||await realpath(directory)!==directory||(child.mode&0o077)!==0)return deny()
+ return directory
+}
+class RelayOnlyAdapter extends LlmAdapter {
+ constructor(profile){super();this.profile=profile}
+ async resolveModel(provider,model){
+  const p=this.profile
+  if(provider!==p.provider||model!==p.model)return deny()
+  return {provider,id:model,name:model,defaultMaxTokens:p.maxOutputTokens,context:{contextWindow:p.contextWindow}}
+ }
+ async *stream(){deny()}
+}
+
+/** Mount precisely the trusted tool profile and the actual upstream services.
+ * No shell or filesystem provider local to the Host. No direct model route. */
+export async function mountPrivateNativeWorld(ctx,connection,projectRoot,profile){
+ await ctx.plugin(LlmRuntime)
+ await ctx.plugin(SessionStore)
+ await ctx.plugin(SessionProjectionRegistry)
+ await ctx.plugin(SystemPrompt)
+ await ctx.plugin(Tools)
+ await ctx.plugin(NativeToolRegistry)
+ await ctx.plugin(AgentRegistry)
+ await ctx.plugin(SandboxPolicyService,{mode:'workspace-write',workspaceRoot:root})
+ ctx.provide('ssh',connection)
+ await ctx.plugin(SshFileSystem)
+ await ctx.plugin(SshSubprocessRuntime)
+ await ctx.plugin(WorkingDirectory,{defaultDirectory:root})
+ await ctx.plugin(LocalBashExecutor,{cwd:root,timeoutMs:10000,maxTimeoutMs:10000,maxOutputBytes:8192,maxSpillBytes:65536})
+ await ctx.plugin(ShellEnvRegistry,{dshHome:'/data/dsh'})
+ await ctx.plugin(ToolFs,{read:true,write:true,edit:false,applyPatch:false,readImage:false})
+ await ctx.plugin(ToolBash,{enableRunInBackground:false,promoteOnTimeout:false})
+ await ctx.plugin(Jsonl,{root:projectRoot,compression:'none'})
+ await ctx.plugin(AgentLoop,{agents:[]})
+ ctx.effect(()=>ctx.llm.registerAdapter([profile.provider],new RelayOnlyAdapter(profile)))
+}
+
+/** One admitted task; durable Native session resume, exact mounted tools,
+ * cancellation, completed turn proof and writer drain before success.
+ * The trusted supervisor removes the worker and releases the DB lease. */
+export async function executePrivateNativeHost({admin,openStream,signal,scope,storageKey,prompt,authorize,dispatch,stateRoot,helperHash,profile,maxToolCalls=16}){
+ if(!(signal instanceof AbortSignal)||!id(scope?.sessionId)||!id(scope?.projectId)||!id(scope?.workspaceId)||
+  typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>128000||
+  typeof authorize!=='function'||typeof dispatch!=='function'||!hash(helperHash)||!profile||
+  typeof profile.provider!=='string'||typeof profile.model!=='string'||!Number.isSafeInteger(profile.contextWindow)||
+  !Number.isSafeInteger(profile.maxOutputTokens)||profile.maxOutputTokens<1||profile.contextWindow<=profile.maxOutputTokens||
+  !Array.isArray(profile.tools)||!Number.isSafeInteger(maxToolCalls)||maxToolCalls<1||maxToolCalls>256)return deny()
+ const pinned=structuredClone(profile)
+ signal.throwIfAborted()
+ if(await authorize()!==true)return deny()
+ const projectRoot=await projectState(stateRoot,storageKey)
+ const connection=createAyaAttachedConnection({admin,openStream,signal,helperHash})
+ const ctx=new Context()
+ let owned,registration,abort,streamError,terminalStop=false
+ try{
+  await connection.ready
+  await mountPrivateNativeWorld(ctx,connection,projectRoot,pinned)
+  const router=createNativeAgentRunRouter({isAgentLoopRequest,maxRuns:1})
+  ctx.tools.guard(exec=>router.guard(exec))
+  ctx.on('tools/execute',(exec,next)=>router.execute(exec,next))
+  ctx.on('llm/stream',async function*(request){
+   try{yield* router.stream(request)}catch(error){streamError=error;throw error}
+  })
+  const options={provider:pinned.provider,model:pinned.model,maxTokens:pinned.maxOutputTokens}
+  try{owned=await ctx.agents.resume({resumeSessionId:scope.sessionId,agentOptions:options,signal})}
+  catch(error){
+   if(!(error instanceof SessionPersistenceNotFoundError))throw error
+   owned=await ctx.agents.create({sessionId:scope.sessionId,agentOptions:options,meta:{cwd:root},signal})
+  }
+  const agent=owned.agent
+  if(agent.session.header.cwd!==root||agent.model.current()?.provider!==pinned.provider||agent.model.current()?.model!==pinned.model||
+   agent.inbox.nextTurn.length||agent.inbox.nextStep.length)return deny()
+  const definitions=sorted(ctx.tools.getAll(agent))
+  if(definitions.map(d=>d.name).join(',')!=='bash,read,write')return deny()
+  registration=router.register({run:{scope,profile:pinned,signal,maxToolCalls},agent,definitions,authorize:async()=>authorize(),
+   async *dispatch(_run,body,callSignal){
+    for await(const chunk of dispatch(body,callSignal)){
+     if(chunk.type==='finish'&&chunk.reason?.kind==='stop')terminalStop=true
+     yield chunk
+    }
+   }})
+  abort=()=>agent.cancel({kind:'user'})
+  signal.addEventListener('abort',abort,{once:true})
+  signal.throwIfAborted()
+  if(await authorize()!==true)return deny()
+  signal.throwIfAborted()
+  agent.followup(createUserMessage({content:[{type:'text',text:prompt}],source:{kind:'user'}}))
+  await agent.whenIdle()
+  signal.throwIfAborted()
+  if(streamError)throw streamError
+  const last=agent.session.deriveMessages().at(-1)
+  const end=agent.session.snapshotEvents().filter(e=>e.type==='turn/end').at(-1)
+  if(!terminalStop||end?.data.reason.kind!=='completed'||last?.role!=='assistant'||agent.inbox.nextTurn.length||agent.inbox.nextStep.length||await authorize()!==true)return deny()
+ }finally{
+  if(abort)signal.removeEventListener('abort',abort)
+  // A disposal or drain rejection prevents a successful task receipt.
+  try{await registration?.close()}finally{
+   try{await owned?.dispose()}finally{
+    try{await ctx.fiber.dispose()}finally{await connection.dispose()}
+   }
+  }
+ }
+}
