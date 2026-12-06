@@ -26,7 +26,7 @@ export function canPreviewArtifact(file: AyaArtifact): boolean {
   return file.byteCount <= previewLimit && /\.(?:txt|md|csv|json|html?|css|js|ts|tsx|jsx|xml|yaml|yml|log|py|sql)$/i.test(file.fileName)
 }
 export async function readArtifactPreview(response: Response, file: AyaArtifact, signal: AbortSignal): Promise<string> {
-  if (!canPreviewArtifact(file) || !response.ok || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/octet-stream' ||
+  if (!canPreviewArtifact(file) || !response.ok || response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/octet-stream' ||
     response.headers.get('content-length') !== String(file.byteCount) || !response.body) throw new Error('ARTIFACT_PREVIEW_DENIED')
   const reader = response.body.getReader()
   const decoder = new TextDecoder('utf-8', { fatal: true })

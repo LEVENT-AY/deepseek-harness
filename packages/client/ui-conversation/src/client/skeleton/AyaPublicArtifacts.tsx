@@ -88,7 +88,7 @@ function ArtifactRow({ file, sessionId, words }: { file: AyaArtifact; sessionId:
         const response = await fetch(artifactDownload(file.id), { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal })
         const text = await readArtifactPreview(response, file, controller.signal)
         const html = open === 'visual' ? staticHtmlPreview(text, document) : undefined
-        if (active && !controller.signal.aborted) setResult({ kind: 'ready', text, html })
+        if (active && !controller.signal.aborted) setResult({ kind: 'ready', text, ...(html === undefined ? {} : { html }) })
       } catch {
         if (active && !controller.signal.aborted) setResult({ kind: 'error' })
       } finally {
