@@ -5,6 +5,7 @@ on:
     paths:
       - 'integrations/aya-sso/public-agent-projection*'
       - 'packages/llm/llm/src/call-config.ts'
+      - 'packages/core/agent-loop/tests/aya-power-native-gate.spec.ts'
       - '.github/workflows/aya-power-native-request-qa.yml'
   workflow_dispatch:
 permissions:
@@ -21,3 +22,18 @@ jobs:
         with:
           node-version: '24'
       - run: node --experimental-strip-types --test integrations/aya-sso/public-agent-projection.test.mjs
+  actual-loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '11.28.5'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run packages/core/agent-loop/tests/aya-power-native-gate.spec.ts
