@@ -3,6 +3,11 @@ on:
   push:
     branches: [aya-power-project-policy-20261205]
     paths:
+      - 'tsconfig.host.json'
+      - 'integrations/aya-sso/public-agent-projection.d.mts'
+      - 'integrations/aya-sso/private-agent-host.mts'
+      - 'packages/ssh/ssh/tests/aya-docker-world.spec.ts'
+      - 'packages/core/agent-loop/tests/aya-power-native-gate.spec.ts'
       - 'packages/client/ui-conversation/src/client/skeleton/aya-public-artifacts.ts'
       - 'packages/client/ui-conversation/src/client/skeleton/AyaPublicArtifacts*'
       - 'packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx'

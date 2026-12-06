@@ -93,6 +93,7 @@ describe('AYA Native execution world over network-none Docker',()=>{
       a=await world('A');b=await world('B')
       if(!a.ctx||!b.ctx)throw Error('missing source world')
       const run=async(w:NonNullable<typeof a>,label:string)=>{
+        if(!w.ctx||!w.connection||!w.target)throw Error('missing source world')
         const executable=await w.ctx.subprocess.resolveExecutable('node')
         const handle=w.ctx.subprocess.spawn({argv:[executable,'-e','const f=require("node:fs");const os=require("node:os");process.stdout.write(JSON.stringify({html:f.readFileSync("index.html","utf8"),network:Object.keys(os.networkInterfaces()),uid:process.getuid(),docker:f.existsSync("/var/run/docker.sock")}))'],cwd:root,
           stdio:{stdin:'ignore',stdout:{maxBytes:4096},stderr:{maxBytes:4096}},graceMs:500})
@@ -105,6 +106,7 @@ describe('AYA Native execution world over network-none Docker',()=>{
       await Promise.all([run(a,'A'),run(b,'B')])
       const native=async(w:NonNullable<typeof a>,label:string)=>{
         const {ctx}=w
+        if(!ctx)throw Error('missing source world')
         const adapter=new MockAdapter([],undefined,512)
         ctx.effect(()=>ctx.llm.registerAdapter(['mock'],adapter))
         const agent=await ctx.agentLoop.create(brandString<SessionId>('aya-world-'+label),{provider:'mock',model:'mock'},{cwd:root})
