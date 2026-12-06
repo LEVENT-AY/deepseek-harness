@@ -4,7 +4,7 @@ on:
     branches: [aya-power-project-policy-20261205]
     paths:
       - 'integrations/aya-sso/public-agent-projection*'
-      - 'integrations/aya-sso/private-agent-host.mjs'
+      - 'integrations/aya-sso/private-agent-host.mts'
       - 'packages/ssh/ssh/src/index.ts'
       - 'packages/llm/llm/src/call-config.ts'
       - 'packages/core/agent-loop/tests/aya-power-native-gate.spec.ts'

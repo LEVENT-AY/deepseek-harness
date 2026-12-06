@@ -1,3 +1,4 @@
+// @ts-nocheck — packaged as plain ESM; runtime contracts tested in exact-source Native CI.
 /** Private trusted Host composition. Never mount inside the public text
  * profile or in the project worker. The supervisor owns admission, the fixed
  * worker image/transport, metering, project storage key and final stop proof.
