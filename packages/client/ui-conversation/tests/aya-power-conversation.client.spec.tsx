@@ -35,6 +35,40 @@ describe('AYA canonical public task conversation',()=>{
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(true)
   expect((screen.getByRole('button',{name:'إرسال'}) as HTMLButtonElement).disabled).toBe(true)
  })
+ it('selects an approved alternate model and blocks submission when its approval is revoked on refresh',async()=>{
+  const first={id:'harness:qa/model',label:'Fast'},second={id:'harness:qa/alternate',label:'Reasoning'}
+  let revoked=false,sent=0
+  const fetcher=vi.fn(async(url:string,opts:RequestInit)=>{
+   if(url.includes('power-delivery'))return Response.json({ok:true,artifacts:[]})
+   if(opts.method==='POST'){
+    const body=JSON.parse(String(opts.body));expect(body.model).toBe(second.id);expect(body.sessionId).toBe('a');sent++;revoked=true
+    return Response.json({ok:true,taskId:body.taskId,state:'worker-exited',finalText:'Answer'})
+   }
+   return Response.json({ok:true,sessionId:'a',messages:sent?[{role:'assistant',text:'Answer'}]:[],model:first.id,models:revoked?[first]:[first,second],canSubmit:true,canUpload:true,canCreate:true})
+  })
+  vi.stubGlobal('fetch',fetcher)
+  render(<AyaPowerConversation sessionId="a"/>)
+  const selector=await screen.findByRole('combobox',{name:'Model'}) as HTMLSelectElement
+  expect(selector.value).toBe(first.id)
+  fireEvent.change(selector,{target:{value:second.id}})
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'Question'}})
+  fireEvent.click(screen.getByRole('button',{name:'Send'}))
+  await screen.findByText('Answer')
+  await waitFor(()=>expect(selector.value).toBe(''))
+  expect(screen.queryByRole('option',{name:'Reasoning'})).toBeNull()
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'Another question'}})
+  expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.change(selector,{target:{value:first.id}})
+  expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(false)
+  expect(sent).toBe(1)
+ })
+ it('rejects a malformed model projection rather than displaying unapproved options',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async(url:string)=>url.includes('power-delivery')?Response.json({ok:true,artifacts:[]}):Response.json({ok:true,sessionId:'a',messages:[],model:'harness:qa/model',models:[{id:'harness:qa/other',label:'Other'}],canSubmit:true,canUpload:true,canCreate:true})))
+  render(<AyaPowerConversation sessionId="a"/>)
+  await screen.findByRole('alert')
+  expect(screen.queryByRole('combobox')).toBeNull()
+  expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(true)
+ })
  it('abort on unmount prevents late reply from previous session',async()=>{
   let resolve!:(r:Response)=>void
   const late=new Promise<Response>(r=>resolve=r)

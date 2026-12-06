@@ -16,3 +16,5 @@
 .controls button:not(:disabled) { cursor: pointer; }
 .controls button:disabled { opacity: .45; }
 .model { font-size: 12px; opacity: .75; overflow-wrap: anywhere; }
+
+.model select { max-width: min(220px, 60vw); min-width: 0; font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; padding: 4px 8px; margin-inline-start: 6px; }
