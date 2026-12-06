@@ -166,6 +166,12 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
   const last=agent.session.deriveMessages().at(-1)
   const end=agent.session.snapshotEvents().filter(e=>e.type==='turn/end').at(-1)
   if(!terminalStop||end?.data.reason.kind!=='completed'||last?.role!=='assistant'||agent.inbox.nextTurn.length||agent.inbox.nextStep.length||await authorize()!==true)return deny()
+  // Return only the completed ordinary answer, never reasoning, tool data,
+  // internal paths/IDs or a second durable transcript. The finally block
+  // must drain the native writer and close the world before the caller sees it.
+  const finalText=last.content.filter(b=>b.type==='text').map(b=>b.text).join('')
+  if(!finalText.trim()||Buffer.byteLength(finalText)>256*1024)return deny()
+  return {finalText}
  }finally{
   if(abort)signal.removeEventListener('abort',abort)
   // A disposal or drain rejection prevents a successful task receipt.
