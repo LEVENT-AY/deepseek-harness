@@ -166,3 +166,13 @@ describe('truthful task progress transport',()=>{
   expect(screen.getAllByText('Settled answer')).toHaveLength(1)
  })
 })
+
+describe('signed message allowance',()=>{
+ it('shows the actual message budget and disables submission on exhaustion',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async(url:string)=>url.includes('power-delivery')?Response.json({ok:true,artifacts:[]}):Response.json({...await history('a',[]).json(),messageRemaining:0,canSubmit:true})))
+  render(<AyaPowerConversation sessionId="a"/>)
+  await screen.findByText('Messages remaining: 0')
+  expect(screen.getByRole('button',{name:'Send'})).toBeDisabled()
+  expect(screen.getByText('Message limit reached. Your plan may also have separate provider and token limits.')).toBeTruthy()
+ })
+})
