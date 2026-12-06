@@ -13,3 +13,5 @@
 .preview pre { margin: 4px 0; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 12px; }
 
 .frame { display: block; width: 100%; min-height: 280px; max-height: 480px; border: 1px solid currentColor; border-radius: 6px; margin-top: 8px; background: white; }
+
+.interactiveImage { display:block; width:100%; height:auto; aspect-ratio:3/2; cursor:crosshair; object-fit:contain; }

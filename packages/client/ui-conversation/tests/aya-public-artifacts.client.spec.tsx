@@ -136,3 +136,28 @@ describe('static visual HTML projection', () => {
     expect(screen.queryByTitle('Visual preview: index.html')).toBeNull()
   })
 })
+
+describe('offline functional preview',()=>{
+ it('sends only the scoped artifact and bounded clicks and renders an image, never executable DOM',async()=>{
+  const file={id,fileName:'index.html',byteCount:20,interactivePreview:true}
+  const fetchMock=vi.fn(async(url:string,opts:RequestInit)=>{
+   if(url.includes('power-preview')){
+    const v=JSON.parse(String(opts.body));expect(v.artifactId).toBe(id);expect(v.sessionId).toBe('a')
+    return Response.json({ok:true,artifactId:id,preview:{mime:'image/jpeg',width:960,height:640,base64:'/9j/2Q=='}})
+   }
+   return Response.json({ok:true,artifacts:[file]})
+  })
+  vi.stubGlobal('fetch',fetchMock)
+  const view=render(<AyaPublicArtifacts sessionId="a" running={false}/>)
+  fireEvent.click(await screen.findByRole('button',{name:'Interactive preview'}))
+  const img=await screen.findByRole('img',{name:'Interactive preview'})
+  expect(img.getAttribute('src')).toBe('data:image/jpeg;base64,/9j/2Q==')
+  expect(view.container.querySelector('iframe,script')).toBeNull()
+  vi.spyOn(img,'getBoundingClientRect').mockReturnValue({left:0,top:0,width:480,height:320,right:480,bottom:320,x:0,y:0,toJSON(){return {}}})
+  fireEvent.click(img,{clientX:20,clientY:30})
+  await waitFor(()=>expect(fetchMock.mock.calls.filter(c=>c[0].includes('power-preview')).length).toBe(2))
+  expect(JSON.parse(String(fetchMock.mock.calls.filter(c=>c[0].includes('power-preview'))[1]![1].body)).actions).toEqual([{x:40,y:60}])
+  view.rerender(<AyaPublicArtifacts sessionId="b" running={false}/>)
+  expect(screen.queryByRole('img')).toBeNull()
+ })
+})
