@@ -18,3 +18,8 @@
 .model { font-size: 12px; opacity: .75; overflow-wrap: anywhere; }
 
 .model select { max-width: min(220px, 60vw); min-width: 0; font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; padding: 4px 8px; margin-inline-start: 6px; }
+
+.sources { margin-block-start: .5rem; font-size: .875rem; overflow-wrap: anywhere; }
+.sources summary { cursor: pointer; }
+.sources ul { padding-inline-start: 1.25rem; margin-block: .4rem; }
+.sources a { text-decoration: underline; }

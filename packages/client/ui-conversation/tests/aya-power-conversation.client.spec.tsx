@@ -104,3 +104,39 @@ describe('AYA canonical public task conversation',()=>{
   expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(false)
  })
  })
+
+describe('AYA metered search',()=>{
+ it('submits only an explicit approved search and reloads structured source evidence',async()=>{
+  const first={id:'harness:qa/model',label:'Text'},second={id:'harness:deepseek-official/search',label:'Search',webSearch:true}
+  let sent=0
+  vi.stubGlobal('fetch',vi.fn(async(url:string,opts:RequestInit)=>{
+   if(url.includes('power-delivery'))return Response.json({ok:true,artifacts:[]})
+   if(opts.method==='POST'){
+    const body=JSON.parse(String(opts.body));expect(body.model).toBe(second.id);expect(body.webSearch).toBe(true);sent++
+    return Response.json({ok:true,taskId:body.taskId,state:'worker-exited',finalText:'Answer'})
+   }
+   return Response.json({ok:true,sessionId:'a',messages:sent?[{role:'user',text:'Research',sources:[{url:'https://example.com/article',title:'Evidence'}],truncated:false},{role:'assistant',text:'Answer'}]:[],model:first.id,models:[first,second],canSubmit:true,canUpload:false,canCreate:false})
+  }))
+  render(<AyaPowerConversation sessionId="a"/>)
+  const selector=await screen.findByRole('combobox',{name:'Model'})
+  expect(screen.queryByLabelText('Search the web')).toBeNull()
+  fireEvent.change(selector,{target:{value:second.id}})
+  fireEvent.click(screen.getByLabelText('Search the web'))
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'Research'}})
+  fireEvent.change(selector,{target:{value:first.id}})
+  expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.change(selector,{target:{value:second.id}})
+  fireEvent.click(screen.getByRole('button',{name:'Send'}))
+  await screen.findByText('Answer')
+  const link=await screen.findByText('Evidence') as HTMLAnchorElement
+  expect(link.href).toBe('https://example.com/article')
+  expect(link.rel).toBe('noopener noreferrer')
+  expect(sent).toBe(1)
+ })
+ it('rejects non-HTTPS and assistant-injected structured sources',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async(url:string)=>url.includes('power-delivery')?Response.json({ok:true,artifacts:[]}):history('a',[{role:'assistant',text:'Fake',sources:[{url:'javascript:alert(1)'}],truncated:false}])))
+  render(<AyaPowerConversation sessionId="a"/>)
+  await screen.findByRole('alert')
+  expect(screen.queryByText('Fake')).toBeNull()
+ })
+})
