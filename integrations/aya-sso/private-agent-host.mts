@@ -122,6 +122,7 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
   !Array.isArray(profile.tools)||!Number.isSafeInteger(maxToolCalls)||maxToolCalls<1||maxToolCalls>256)return deny()
  const pinned=structuredClone(profile)
  const files=checkedInputs(inputs)
+ if(pinned.vision!==true&&files.some(file=>/\.(png|jpe?g|webp)$/.test(file.name)))return deny()
  signal.throwIfAborted()
  if(await authorize()!==true)return deny()
  const projectRoot=await projectState(stateRoot,storageKey)
