@@ -12,6 +12,8 @@ import type {
   WebSearchRequest,
   WebSearchResult,
   WebSearchSource,
+  MeteredWebSearchRequest,
+  MeteredWebSearchResult,
 } from '@deepseek-ai/dsh-web'
 import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type { DeepSeekAuthorization } from '@deepseek-ai/dsh-deepseek-auth'
@@ -226,6 +228,62 @@ export class DeepSeekSearchProvider implements WebSearchProvider {
       && dispatchable(options.baseURL)
       && isPositiveInteger(options.maxTokens)
       && isPositiveInteger(options.maxUses)
+  }
+
+  /** Restricted API-key route for a private externally metered search.
+   * Fixed official origin, exact configured model, one server-tool use.
+   * No account credential, arbitrary endpoint or unmetered fallback. */
+  async searchMetered(request: MeteredWebSearchRequest, signal: AbortSignal): Promise<MeteredWebSearchResult> {
+    const options = this.resolveOptions()
+    const invalid = () => new WebError('Metered search rejected', 'WEB_PROVIDER_ERROR')
+    if (options.baseURL !== DEEPSEEK_DEFAULT_BASE_URL || options.model !== request.model ||
+      typeof request.query !== 'string' || !request.query.trim() || Buffer.byteLength(request.query) > 2048 ||
+      !Number.isSafeInteger(request.maxInputTokens) || request.maxInputTokens < 4096 || request.maxInputTokens > 2000000 ||
+      !Number.isSafeInteger(request.maxOutputTokens) || request.maxOutputTokens < 1 || request.maxOutputTokens > Math.min(1024, options.maxTokens)) throw invalid()
+    const endpoint = options.baseURL + '/messages'
+    signal.throwIfAborted()
+    const auth = await this.authHeaders(options, endpoint, signal)
+    if (auth.kind !== 'api-key') throw invalid()
+    signal.throwIfAborted()
+    const body: DeepSeekSearchLlmRequest['body'] = {
+      model: options.model, max_tokens: request.maxOutputTokens,
+      messages: [{role:'user',content:[{type:'text',text:'Perform a web search for the query: '+request.query}]}],
+      tools: [{type:'web_search_20250305',name:'web_search',max_uses:1}],
+      thinking: {type:'disabled'},
+    }
+    options.recordRequest?.({endpoint, apiVersion:options.apiVersion, body})
+    signal.throwIfAborted()
+    const response = await fetch(endpoint,{method:'POST',redirect:'error',headers:{...auth.headers,'anthropic-version':options.apiVersion,'content-type':'application/json','accept':'application/json','user-agent':USER_AGENT},body:JSON.stringify(body),signal})
+    if(!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('application/json')) {
+      await response.body?.cancel()
+      throw invalid()
+    }
+    const reader=response.body.getReader(), decoder=new TextDecoder('utf-8',{fatal:true})
+    let raw='',bytes=0
+    try {
+      for(;;){signal.throwIfAborted();const next=await reader.read();if(next.done)break;bytes+=next.value.byteLength;if(bytes>512*1024)throw invalid();raw+=decoder.decode(next.value,{stream:true})}
+      raw+=decoder.decode()
+    } finally {await reader.cancel().catch(()=>{});reader.releaseLock()}
+    const payload=JSON.parse(raw) as AnthropicResponse & {usage?:{input_tokens?:number;output_tokens?:number;cache_read_input_tokens?:number;cache_creation_input_tokens?:number;server_tool_use?:{web_search_requests?:number}}}
+    const usage=payload.usage
+    const natural=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0
+    if(!usage||!natural(usage.input_tokens)||!natural(usage.output_tokens)||!natural(usage.cache_read_input_tokens??0)||!natural(usage.cache_creation_input_tokens??0)||usage.server_tool_use?.web_search_requests!==1)throw invalid()
+    const input=usage.input_tokens+(usage.cache_read_input_tokens??0)+(usage.cache_creation_input_tokens??0)
+    const actualTokens=input+usage.output_tokens
+    if(!Number.isSafeInteger(actualTokens)||actualTokens<1||input>request.maxInputTokens||usage.output_tokens>request.maxOutputTokens)throw invalid()
+    const mapped=mapAnthropicResponse(payload)
+    const sources:WebSearchSource[]=[]
+    const seen=new Set<string>()
+    for(const s of mapped.sources){
+      if(typeof s.url!=='string'||s.url.length>2048||/[\u0000-\u0020\u007f]/.test(s.url))continue
+      let url:URL;try{url=new URL(s.url)}catch{continue}
+      if(url.protocol!=='https:'||url.username||url.password||seen.has(url.href))continue
+      seen.add(url.href)
+      sources.push({url:url.href,...(typeof s.title==='string'?{title:s.title.slice(0,200)}:{}),...(typeof s.snippet==='string'?{snippet:s.snippet.slice(0,1500)}:{}),...(typeof s.publishedAt==='string'?{publishedAt:s.publishedAt.slice(0,80)}:{})})
+      if(sources.length===8)break
+    }
+    signal.throwIfAborted()
+    return {result:{sources,truncated:mapped.sources.length>sources.length},actualTokens}
   }
 
   async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {

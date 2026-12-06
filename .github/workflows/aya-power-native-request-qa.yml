@@ -12,6 +12,9 @@ on:
       - 'packages/core/agent-loop/tests/aya-power-native-gate.spec.ts'
       - 'packages/ssh/ssh/src/aya-*'
       - 'packages/ssh/ssh/tests/aya-docker-world.spec.ts'
+      - 'packages/web/web/src/**'
+      - 'packages/web/web-search-deepseek/src/**'
+      - 'packages/web/web-search-deepseek/tests/deepseek.spec.ts'
       - '.github/workflows/aya-power-native-request-qa.yml'
   workflow_dispatch:
 permissions:
@@ -42,7 +45,7 @@ jobs:
         with:
           version: '11.28.5'
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run packages/core/agent-loop/tests/aya-power-native-gate.spec.ts
+      - run: pnpm exec vitest run packages/core/agent-loop/tests/aya-power-native-gate.spec.ts packages/web/web-search-deepseek/tests/deepseek.spec.ts
   execution-world:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

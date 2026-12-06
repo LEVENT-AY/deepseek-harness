@@ -1231,3 +1231,19 @@ describe('web-search-deepseek on any model route', () => {
     expect((init?.headers as Record<string, string>)['x-api-key']).toBe(key)
   })
 })
+
+ describe('private metered official search',()=>{
+ const req={query:'current weather',model:'deepseek-chat',maxInputTokens:8192,maxOutputTokens:256}
+ const metered=()=>searchProvider({...options,baseURL:'https://api.deepseek.com/anthropic/v1'})
+ const response=()=>({...searchResponse(),usage:{input_tokens:100,output_tokens:20,cache_read_input_tokens:15,cache_creation_input_tokens:5,server_tool_use:{web_search_requests:1}}})
+ it('uses the exact official route and one tool call, returns real structured sources and cache-aware measured usage',async()=>{
+  const f=vi.fn(async(url:string,init:RequestInit)=>{expect(url).toBe('https://api.deepseek.com/anthropic/v1/messages');expect(init.redirect).toBe('error');expect(JSON.parse(String(init.body)).tools[0].max_uses).toBe(1);return jsonResponse(response())});vi.stubGlobal('fetch',f)
+  const result=await metered().searchMetered(req,new AbortController().signal)
+  expect(result.actualTokens).toBe(140);expect(result.result.sources.map(s=>s.url)).toEqual(['https://a.test/','https://b.test/']);expect(f).toHaveBeenCalledTimes(1)
+ })
+ it('rejects missing usage, excess usage, multiple search calls, arbitrary endpoint or mismatched model',async()=>{
+  const signal=new AbortController().signal
+  for(const usage of [undefined,{...response().usage,input_tokens:9000},{...response().usage,server_tool_use:{web_search_requests:2}}]){vi.stubGlobal('fetch',vi.fn(async()=>jsonResponse({...response(),usage})));await expect(metered().searchMetered(req,signal)).rejects.toThrow('Metered search rejected')}
+  const f=vi.fn();vi.stubGlobal('fetch',f);await expect(searchProvider(options).searchMetered(req,signal)).rejects.toThrow();await expect(metered().searchMetered({...req,model:'other'},signal)).rejects.toThrow();expect(f).not.toHaveBeenCalled()
+ })
+ })

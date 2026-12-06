@@ -19,6 +19,8 @@ import type {
   WebSearchProvider,
   WebSearchRequest,
   WebSearchResult,
+  MeteredWebSearchRequest,
+  MeteredWebSearchResult,
 } from './types.ts'
 import { WebError } from './types.ts'
 
@@ -36,6 +38,8 @@ export type {
   WebSearchRequest,
   WebSearchResult,
   WebSearchSource,
+  MeteredWebSearchRequest,
+  MeteredWebSearchResult,
 } from './types.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -217,6 +221,14 @@ export class WebRuntime extends TypertRemoteService {
    * @param llmProvider - the provider route id of the model request, when known.
    * @returns false only when the selected provider reports that it cannot authenticate.
    */
+  async searchMetered(providerId: string, request: MeteredWebSearchRequest, signal: AbortSignal): Promise<MeteredWebSearchResult> {
+    // Deliberately no implicit provider selection, fallback or Remote decorator.
+    const provider = this.searchProviders.get(providerId)
+    signal.throwIfAborted()
+    if (!provider?.available() || !provider.searchMetered) throw new WebError('Metered search unavailable', 'WEB_PROVIDER_UNAVAILABLE')
+    return await provider.searchMetered(request, signal)
+  }
+
   async searchReady(llmProvider?: string): Promise<boolean> {
     return await selectedProviderReady(() => this.selectSearchProvider(llmProvider), llmProvider)
   }

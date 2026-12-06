@@ -197,5 +197,6 @@ export function apply(ctx: Context, config: Config): void {
     available: () => provider.available(),
     ready: llmProvider => searchConfigured(ctx, options(), llmProvider),
     search: (request, signal) => provider.search(request, signal),
+    searchMetered: (request, signal) => provider.searchMetered(request, signal),
   })
 }

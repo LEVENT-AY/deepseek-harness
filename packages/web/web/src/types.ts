@@ -123,6 +123,18 @@ export type WebFetchBody =
  * A search-capable backend. Registered with `ctx.web.registerSearchProvider`.
  * `id` is a stable string, unique within the search capability kind.
  */
+/** Private server-only search contract. The caller must have reserved the
+ * full declared input/output budget before dispatch. No Remote API. */
+export interface MeteredWebSearchRequest {
+  readonly query: string
+  readonly model: string
+  readonly maxInputTokens: number
+  readonly maxOutputTokens: number
+}
+export interface MeteredWebSearchResult {
+  readonly result: WebSearchResult
+  readonly actualTokens: number
+}
 export interface WebSearchProvider {
   readonly id: string
   /** Display name of this provider; consumers display `id` when it is omitted. */
@@ -145,6 +157,8 @@ export interface WebSearchProvider {
   ready?(llmProvider: string | undefined): Promise<boolean>
   /** Run one search; honor `signal` for cancellation. */
   search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult>
+  /** Optional exact-route auxiliary call with measured provider usage. */
+  searchMetered?(request: MeteredWebSearchRequest, signal: AbortSignal): Promise<MeteredWebSearchResult>
 }
 
 /**
