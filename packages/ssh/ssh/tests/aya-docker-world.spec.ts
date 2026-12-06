@@ -31,7 +31,7 @@ const source = process.cwd()
 const helper = 'packages/ssh/ssh/src/helper-entry.ts'
 const bridge = 'packages/ssh/ssh/src/aya-stream-bridge.mjs'
 const root = '/data/workspace'
-const image = 'node:24-bookworm'
+const image = process.env.AYA_WORLD_QA_IMAGE ?? 'node:24-bookworm'
 const docker = (...args: string[]) => execFileSync('docker', args, {encoding:'utf8',timeout:60_000}).trim()
 function channel(args: string[]) {
   const child = spawn('docker', args, {stdio:['pipe','pipe','pipe']})
@@ -187,5 +187,29 @@ describe('AYA durable private Native Host over replacement Docker workers',()=>{
     await rm(stateRoot,{recursive:true,force:true})
    }
   }
+ },120_000)
+})
+
+describe('AYA isolated Office generation and readback',()=>{
+ it('runs maintained PDF, Word, Excel and text libraries through Native write/bash tools',async()=>{
+  const stateRoot=await mkdtemp(join(tmpdir(),'aya-office-state-'))
+  let seed:Awaited<ReturnType<typeof world>>|undefined,worker:Awaited<ReturnType<typeof world>>|undefined
+  try{
+   seed=await world('office-schema')
+   const profile={provider:'mock',model:'mock',contextWindow:32768,maxOutputTokens:512,tools:[...seed.ctx!.tools.getAll()].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).map(d=>({name:d.name,description:d.description,parameters:d.parameters}))}
+   await seed.cleanup();seed=undefined
+   worker=await world('durable')
+   const script=readFileSync(resolve(source,'integrations/aya-sso/office-worker-qa.py'),'utf8')
+   let calls=0
+   await executePrivateNativeHost({stateRoot,storageKey:'b'.repeat(64),scope:{projectId:'office_project',workspaceId:'office_workspace',sessionId:'office_session'},profile,authorize:async()=>true,maxToolCalls:3,...worker.transport,prompt:'Create and verify sample Word Excel PDF and text reports',async *dispatch(body:any){
+    calls++
+    if(calls===1)yield* toolCallResponse('office-write','write',{file_path:root+'/office_qa.py',content:script})
+    else if(calls===2){expect(body.messages.at(-1).isError).toBe(false);yield* toolCallResponse('office-run','bash',{description:'Generate and read four Office fixtures',command:'python3 office_qa.py'})}
+    else {expect(body.messages.at(-1).isError).toBe(false);expect(JSON.stringify(body.messages.at(-1).content)).toContain('AYA_OFFICE_ROUNDTRIP');yield* textResponse('Office fixtures verified')}
+   }})
+   expect(calls).toBe(3)
+   await worker.cleanup();worker=undefined
+   console.log('AYA_NATIVE_ISOLATED_OFFICE_ROUNDTRIP=PASS')
+  }finally{try{await Promise.all([seed?.cleanup(),worker?.cleanup()])}finally{await rm(stateRoot,{recursive:true,force:true})}}
  },120_000)
 })
