@@ -61,16 +61,101 @@ export function projectTrustedNativeAgentRequest(options,run,isAgentLoopRequest)
  * and transport. No next() fallback, no tool execution or public registration.
  * The resolver must authenticate and bind scope/lease before returning.
  */
-export function createTrustedNativeAgentStream({isAgentLoopRequest,resolveRun,dispatch}){
+export function createTrustedNativeAgentStream({isAgentLoopRequest,resolveRun,dispatch,toolGate}){
  if([isAgentLoopRequest,resolveRun,dispatch].some(fn=>typeof fn!=='function'))return deny()
  return async function* stream(options){
   if(!isAgentLoopRequest(options)||!options.signal||options.signal.aborted)return deny()
   const run=await resolveRun(options.sessionId,options.signal)
   const body=projectTrustedNativeAgentRequest(options,run,isAgentLoopRequest)
   options.signal.throwIfAborted()
+  const calls=[],ids=new Set(),held=[]
+  let terminal,bytes=0
+  // The trusted dispatch contract settles usage before any output. Do not
+  // mint execution permission until its iterator also reaches clean EOF.
   for await(const chunk of dispatch(run,body,options.signal)){
    options.signal.throwIfAborted()
-   yield chunk
+   if(terminal||!obj(chunk))return deny()
+   bytes+=Buffer.byteLength(JSON.stringify(chunk))+1
+   if(bytes>4000000)return deny()
+   if(chunk.type==='finish')terminal=chunk
+   else {
+    if(chunk.type==='block-end'&&chunk.block?.type==='tool-call'){
+     const {id,name,arguments:raw}=chunk.block
+     if(!validId(id)||ids.has(id)||calls.length>=64||!run.profile.tools.some(t=>t.name===name)||typeof raw!=='string'||Buffer.byteLength(raw)>65536)return deny()
+     const args=JSON.parse(raw)
+     if(!obj(args))return deny()
+     ids.add(id);calls.push({id,name,args})
+    }
+    held.push(chunk)
+   }
   }
+  options.signal.throwIfAborted()
+  if(!terminal||!['stop','max-tokens','tool-calls','error','aborted'].includes(terminal.reason?.kind))return deny()
+  if(terminal.reason.kind==='tool-calls'){
+   if(!calls.length||!toolGate)return deny()
+   toolGate.publish(run,options,calls)
+  }else if(calls.length)return deny()
+  for(const chunk of held){options.signal.throwIfAborted();yield chunk}
+  options.signal.throwIfAborted();yield terminal
  }
+}
+
+/** Per admitted run, not a global tool allowlist. The trusted isolated-world
+ * factory must provide the actual tool definition identities and authority
+ * refresh. This gate cannot create a world or make a local tool isolated.
+ * Register guard/wrapper only inside a private, separately reviewed profile.
+ */
+export function createNativeToolGate({run,agent,definitions,authorize}){
+ if(!obj(run)||!obj(run.scope)||!obj(run.profile)||!agent||agent.session?.id!==run.scope.sessionId||
+  !Array.isArray(definitions)||!Array.isArray(run.profile.tools)||typeof authorize!=='function'||
+  !Number.isSafeInteger(run.maxToolCalls)||run.maxToolCalls<1||run.maxToolCalls>256||
+  !(run.signal instanceof AbortSignal))return deny()
+ const pinned=new Map()
+ for(const def of definitions){
+  if(!obj(def)||pinned.has(def.name)||typeof def.execute!=='function'||!run.profile.tools.some(t=>t.name===def.name&&t.description===def.description&&isDeepStrictEqual(t.parameters,def.parameters)))return deny()
+  pinned.set(def.name,def)
+ }
+ if(pinned.size!==run.profile.tools.length)return deny()
+ const grants=new Map(),seen=new Set()
+ let total=0,active=0,closed=false
+ const live=()=>!closed&&!run.signal.aborted
+ function publish(actual,options,calls){
+  if(!live()||actual!==run||options.sessionId!==run.scope.sessionId||options.signal.aborted||grants.size||active||!Array.isArray(calls)||!calls.length||total+calls.length>run.maxToolCalls)return deny()
+  const next=new Map()
+  for(const c of calls){
+   if(!validId(c.id)||seen.has(c.id)||next.has(c.id)||!pinned.has(c.name)||!obj(c.args))return deny()
+   next.set(c.id,{name:c.name,args:structuredClone(c.args),signal:options.signal})
+  }
+  for(const [id,permit] of next){seen.add(id);grants.set(id,permit)}
+  total+=next.size
+ }
+ function match(exec){
+  const g=grants.get(exec?.callId)
+  return live()&&g&&!g.signal.aborted&&exec.agent===agent&&exec.agent.session?.id===run.scope.sessionId&&
+   exec.parent===undefined&&exec.rootCallId===exec.callId&&exec.name===g.name&&
+   exec.definition===pinned.get(g.name)&&exec.toolStep?.agent===agent&&exec.toolStep.declares?.(exec.definition)===true&&
+   exec.signal instanceof AbortSignal&&!exec.signal.aborted&&isDeepStrictEqual(exec.arguments,g.args)?g:undefined
+ }
+ function guard(exec){if(!match(exec))return 'AYA_NATIVE_TOOL_NOT_AUTHORIZED'}
+ async function execute(exec,next){
+  const g=match(exec)
+  if(!g||typeof next!=='function')return deny()
+  // Consume before awaiting any policy check; a duplicate concurrent call
+  // cannot execute. Keep the original caller cancellation plus run lifetime.
+  grants.delete(exec.callId);active++
+  const signal=AbortSignal.any([exec.signal,g.signal,run.signal])
+  try{
+   signal.throwIfAborted()
+   if(await authorize(run,signal)!==true||!live())return deny()
+   signal.throwIfAborted()
+   // Native pipeline owns schema, tool result and event persistence. Only
+   // the exact trusted definition captured above may reach its body.
+   const prior=exec.signal
+   exec.signal=signal
+   try{const result=await next();signal.throwIfAborted();return result}
+   finally{exec.signal=prior}
+  }finally{active--}
+ }
+ function close(){closed=true;grants.clear()}
+ return {publish,guard,execute,close}
 }

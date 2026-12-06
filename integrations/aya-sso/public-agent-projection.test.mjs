@@ -44,3 +44,62 @@ test('trusted stream checks original request and resolved run before dispatch, n
  assert.deepEqual((await stream(marked(options())).next()).value,{type:'finish',reason:{kind:'stop'}})
  assert.equal(dispatched,1)
 })
+
+
+import {createNativeToolGate} from './public-agent-projection.mjs'
+function gateFixture(maxToolCalls=3){
+ const ctl=new AbortController()
+ const actual={...run,signal:ctl.signal,maxToolCalls}
+ const agent={session:{id:'session_a'}}
+ const def={...tools[0],async execute(){}}
+ const step={agent,declares:d=>d===def}
+ let authorized=true
+ const gate=createNativeToolGate({run:actual,agent,definitions:[def],authorize:async()=>authorized})
+ const o=marked(options())
+ const call=(id='new_call')=>({callId:id,rootCallId:id,name:'write',arguments:{x:1},agent,definition:def,toolStep:step,signal:new AbortController().signal})
+ const batch=(id='new_call')=>[{id,name:'write',args:{x:1}}]
+ return {ctl,actual,agent,def,step,gate,o,call,batch,revoke:()=>{authorized=false}}
+}
+test('execution permission is bound to exact native agent, definition, step, arguments and single consumption',async()=>{
+ const f=gateFixture()
+ assert.ok(f.gate.guard(f.call()))
+ f.gate.publish(f.actual,f.o,f.batch())
+ for(const mutate of [
+  x=>x.agent={session:{id:'session_a'}},
+  x=>x.definition={...f.def},
+  x=>x.arguments={x:2},
+  x=>x.rootCallId='foreign',
+  x=>x.parent={},
+  x=>x.toolStep={agent:f.agent,declares:()=>false}
+ ]){const x=f.call();mutate(x);assert.ok(f.gate.guard(x))}
+ const x=f.call();assert.equal(f.gate.guard(x),undefined)
+ let invoked=0
+ const first=f.gate.execute(x,async()=>{invoked++;return 'result'})
+ await assert.rejects(f.gate.execute(f.call(),async()=>{invoked++}),/DENIED/)
+ assert.equal(await first,'result');assert.equal(invoked,1)
+ assert.throws(()=>f.gate.publish(f.actual,f.o,f.batch()),/DENIED/)
+})
+test('revocation and call caps deny execution without invoking tool body',async()=>{
+ const f=gateFixture(1)
+ f.gate.publish(f.actual,f.o,f.batch())
+ f.revoke()
+ await assert.rejects(f.gate.execute(f.call(),async()=>assert.fail('revoked body ran')),/DENIED/)
+ assert.throws(()=>f.gate.publish(f.actual,f.o,f.batch('another')),/DENIED/)
+ f.ctl.abort();assert.ok(f.gate.guard(f.call()))
+})
+test('trusted provider stream publishes tool batch only after clean EOF, no permission on failed or unconfigured stream',async()=>{
+ const f=gateFixture()
+ const frame={type:'block-end',index:0,block:{type:'tool-call',id:'new_call',name:'write',arguments:'{"x":1}'}}
+ const finish={type:'finish',reason:{kind:'tool-calls'}}
+ const transport=fail=>async function*(){yield frame;yield finish;if(fail)throw Error('transport failed')}
+ const make=(fail,gate=f.gate)=>createTrustedNativeAgentStream({isAgentLoopRequest,resolveRun:async()=>f.actual,dispatch:transport(fail),toolGate:gate})
+ await assert.rejects(make(true)(f.o).next(),/transport failed/)
+ assert.ok(f.gate.guard(f.call()))
+ const noGate=createTrustedNativeAgentStream({isAgentLoopRequest,resolveRun:async()=>f.actual,dispatch:transport(false)})
+ await assert.rejects(noGate(f.o).next(),/DENIED/)
+ assert.ok(f.gate.guard(f.call()))
+ const chunks=[]
+ for await(const c of make(false)(f.o))chunks.push(c)
+ assert.deepEqual(chunks,[frame,finish])
+ assert.equal(f.gate.guard(f.call()),undefined)
+})
