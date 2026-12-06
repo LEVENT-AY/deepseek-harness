@@ -4,3 +4,10 @@
 .name { min-width: 0; overflow-wrap: anywhere; }
 .action { font-size: 12px; opacity: .75; }
 .file:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.control { font: inherit; font-size: 12px; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; padding: 5px 8px; text-decoration: none; cursor: pointer; }
+.control:focus-visible, .preview pre:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.preview { width: 100%; min-width: 0; }
+.preview p { margin: 8px 0 0; font-size: 12px; }
+.preview pre { margin: 4px 0; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 12px; }

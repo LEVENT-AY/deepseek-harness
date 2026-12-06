@@ -1,12 +1,12 @@
 /** Native transcript extension: show only real, owner-scoped published files.
  * No polling loop, no second header, no inline execution or fake output. */
 import { useEffect, useState } from 'react'
-import { artifactDownload, deliveryPath, parseAyaArtifacts, type AyaArtifact } from './aya-public-artifacts.ts'
+import { artifactDownload, deliveryPath, parseAyaArtifacts, canPreviewArtifact, readArtifactPreview, type AyaArtifact } from './aya-public-artifacts.ts'
 import css from './AyaPublicArtifacts.module.css'
 const copy = {
-  ar: { heading: 'الملفات', download: 'تنزيل' },
-  tr: { heading: 'Dosyalar', download: 'İndir' },
-  en: { heading: 'Files', download: 'Download' },
+  ar: { heading: 'الملفات', download: 'تنزيل', preview: 'عرض النص', close: 'إغلاق', loading: 'جارٍ تحميل الملف', unavailable: 'تعذّر عرض الملف. يمكنك محاولة تنزيله.' },
+  tr: { heading: 'Dosyalar', download: 'İndir', preview: 'Metni göster', close: 'Kapat', loading: 'Dosya yükleniyor', unavailable: 'Dosya önizlenemedi. İndirmeyi deneyebilirsiniz.' },
+  en: { heading: 'Files', download: 'Download', preview: 'View text', close: 'Close', loading: 'Loading file', unavailable: 'Preview unavailable. You can try downloading the file.' },
 }
 async function readBoundedJson(response: Response): Promise<unknown> {
   if (!response.headers.get('content-type')?.toLowerCase().startsWith('application/json') || !response.body) throw new Error('ARTIFACT_RESPONSE')
@@ -67,11 +67,47 @@ export function AyaPublicArtifacts({ sessionId, running }: { sessionId: string; 
     <section className={css.files} aria-label={words.heading} data-aya-session-artifacts="">
       <h3>{words.heading}</h3>
       {files.map(file => (
-        <a key={file.id} className={css.file} href={artifactDownload(file.id)} download={file.fileName} aria-label={words.download + ': ' + file.fileName}>
-          <span dir="auto" className={css.name}>{file.fileName}</span>
-          <span className={css.action}>{Math.ceil(file.byteCount / 1024)} KB · {words.download}</span>
-        </a>
+        <ArtifactRow key={JSON.stringify([sessionId, running, revision, file.id, file.fileName, file.byteCount])} file={file} words={words} />
       ))}
     </section>
+  )
+}
+
+/** Unmount on session/turn/focus invalidation: abort the old fetch and never
+ * display another session's text, even if a transport ignores cancellation. */
+function ArtifactRow({ file, words }: { file: AyaArtifact; words: typeof copy.en }) {
+  const [open, setOpen] = useState(false)
+  const [result, setResult] = useState<{ kind: 'ready'; text: string } | { kind: 'error' } | null>(null)
+  useEffect(() => {
+    if (!open) return
+    const controller = new AbortController()
+    let active = true
+    const timeout = window.setTimeout(() => { controller.abort(); if (active) setResult({ kind: 'error' }) }, 8000)
+    void (async () => {
+      try {
+        const response = await fetch(artifactDownload(file.id), { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal })
+        const text = await readArtifactPreview(response, file, controller.signal)
+        if (active && !controller.signal.aborted) setResult({ kind: 'ready', text })
+      } catch {
+        if (active && !controller.signal.aborted) setResult({ kind: 'error' })
+      } finally {
+        window.clearTimeout(timeout)
+      }
+    })()
+    return () => { active = false; controller.abort(); window.clearTimeout(timeout) }
+  }, [open, file])
+  function toggle() { setResult(null); setOpen(value => !value) }
+  return (
+    <div className={css.file}>
+      <span dir="auto" className={css.name}>{file.fileName}</span>
+      <div className={css.actions}>
+        <span className={css.action}>{Math.ceil(file.byteCount / 1024)} KB</span>
+        {canPreviewArtifact(file) && <button type="button" className={css.control} aria-expanded={open} aria-label={(open ? words.close : words.preview) + ': ' + file.fileName} onClick={toggle}>{open ? words.close : words.preview}</button>}
+        <a className={css.control} href={artifactDownload(file.id)} download={file.fileName} aria-label={words.download + ': ' + file.fileName}>{words.download}</a>
+      </div>
+      {open && <div className={css.preview}>
+        {result?.kind === 'ready' ? <pre dir="auto" tabIndex={0}>{result.text}</pre> : <p role="status">{result?.kind === 'error' ? words.unavailable : words.loading}</p>}
+      </div>}
+    </div>
   )
 }

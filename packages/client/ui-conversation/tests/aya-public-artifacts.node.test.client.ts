@@ -13,3 +13,18 @@ test('malformed, duplicate, excessive, unavailable or unsafe results never displ
     assert.deepEqual(parseAyaArtifacts(value), [])
   }
 })
+
+import { canPreviewArtifact, readArtifactPreview, previewLimit } from '../src/client/skeleton/aya-public-artifacts.ts'
+test('preview allows only bounded text files and exact authenticated binary response length', async () => {
+ const text = '<script>test()</script>'
+ const file = { id, fileName: 'index.html', byteCount: Buffer.byteLength(text) }
+ assert.equal(canPreviewArtifact(file), true)
+ assert.equal(canPreviewArtifact(row), false)
+ assert.equal(canPreviewArtifact({ ...file, byteCount: previewLimit + 1 }), false)
+ const signal = new AbortController().signal
+ const headers = { 'content-type': 'application/octet-stream', 'content-length': String(file.byteCount) }
+ assert.equal(await readArtifactPreview(new Response(text, { headers }), file, signal), text)
+ for (const response of [new Response(text), new Response(text+'x', {headers}), new Response(text.slice(1), {headers}), new Response(text, {headers:{...headers,'content-type':'text/html'}}), new Response(new Uint8Array(file.byteCount).fill(255), {headers})]) {
+  await assert.rejects(readArtifactPreview(response, file, signal))
+ }
+})

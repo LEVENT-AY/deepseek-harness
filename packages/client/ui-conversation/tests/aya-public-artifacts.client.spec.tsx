@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AyaPublicArtifacts } from '../src/client/skeleton/AyaPublicArtifacts.tsx'
 
@@ -72,5 +72,44 @@ describe('AYA native artifact delivery', () => {
       expect(screen.queryByRole('link')).toBeNull()
       view.unmount()
     }
+  })
+})
+
+describe('bounded source preview', () => {
+  const source = '<script>window.unsafe=true</script><img src="https://example.invalid/pixel">'
+  const file = { id, fileName: 'index.html', byteCount: new TextEncoder().encode(source).length }
+  const listing = () => Response.json({ ok: true, artifacts: [file] })
+  const payload = () => new Response(source, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(file.byteCount) } })
+  it('shows HTML only as escaped text, with no executable DOM or network elements', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(listing()).mockResolvedValueOnce(payload())
+    vi.stubGlobal('fetch', fetchMock)
+    const view = render(<AyaPublicArtifacts sessionId="a" running={false} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'View text: index.html' }))
+    await screen.findByText(source)
+    expect(view.container.querySelector('script,img,iframe')).toBeNull()
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/ai-builder/v5/harness/power-delivery?artifactId=' + id)
+    fireEvent.click(screen.getByRole('button', { name: 'Close: index.html' }))
+    expect(screen.queryByText(source)).toBeNull()
+  })
+  it('cancels pending content on session change and discards a late response', async () => {
+    const late = deferred()
+    const fetchMock = vi.fn().mockResolvedValueOnce(listing()).mockReturnValueOnce(late.promise).mockResolvedValueOnce(response('b.pdf'))
+    vi.stubGlobal('fetch', fetchMock)
+    const view = render(<AyaPublicArtifacts sessionId="a" running={false} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'View text: index.html' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    view.rerender(<AyaPublicArtifacts sessionId="b" running={false} />)
+    expect(fetchMock.mock.calls[1][1].signal.aborted).toBe(true)
+    await screen.findByText('b.pdf')
+    await act(async () => { late.resolve(payload()) })
+    expect(screen.queryByText(source)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'View text: b.pdf' })).toBeNull()
+  })
+  it('fails closed on denied download and leaves download link available', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(listing()).mockResolvedValueOnce(new Response(null, { status: 403 })))
+    render(<AyaPublicArtifacts sessionId="a" running={false} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'View text: index.html' }))
+    await screen.findByText('Preview unavailable. You can try downloading the file.')
+    expect(screen.getByRole('link', { name: 'Download: index.html' })).not.toBeNull()
   })
 })

@@ -18,3 +18,34 @@ export function parseAyaArtifacts(value: unknown): AyaArtifact[] {
   }
   return result
 }
+
+/** Bounded source/text preview. Never interpret artifact bytes as markup,
+ * JavaScript, CSS, a URL or an iframe document in the AYA origin. */
+export const previewLimit = 128 * 1024
+export function canPreviewArtifact(file: AyaArtifact): boolean {
+  return file.byteCount <= previewLimit && /\.(?:txt|md|csv|json|html?|css|js|ts|tsx|jsx|xml|yaml|yml|log|py|sql)$/i.test(file.fileName)
+}
+export async function readArtifactPreview(response: Response, file: AyaArtifact, signal: AbortSignal): Promise<string> {
+  if (!canPreviewArtifact(file) || !response.ok || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/octet-stream' ||
+    response.headers.get('content-length') !== String(file.byteCount) || !response.body) throw new Error('ARTIFACT_PREVIEW_DENIED')
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let bytes = 0, text = ''
+  try {
+    for (;;) {
+      signal.throwIfAborted()
+      const chunk = await reader.read()
+      signal.throwIfAborted()
+      if (chunk.done) break
+      bytes += chunk.value.byteLength
+      if (bytes > file.byteCount || bytes > previewLimit) throw new Error('ARTIFACT_PREVIEW_LIMIT')
+      text += decoder.decode(chunk.value, { stream: true })
+    }
+    text += decoder.decode()
+    if (bytes !== file.byteCount || text.includes('\0')) throw new Error('ARTIFACT_PREVIEW_INVALID')
+    return text
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
+}
