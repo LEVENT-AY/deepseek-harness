@@ -1,0 +1,23 @@
+name: AYA POWER native canonical request QA
+on:
+  push:
+    branches: [aya-power-project-policy-20261205]
+    paths:
+      - 'integrations/aya-sso/public-agent-projection*'
+      - 'packages/llm/llm/src/call-config.ts'
+      - '.github/workflows/aya-power-native-request-qa.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-request:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --experimental-strip-types --test integrations/aya-sso/public-agent-projection.test.mjs
