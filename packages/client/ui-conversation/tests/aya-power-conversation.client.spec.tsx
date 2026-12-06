@@ -81,3 +81,26 @@ describe('AYA canonical public task conversation',()=>{
   expect(screen.queryByText('Private A')).toBeNull()
  })
 })
+
+ describe('AYA visual attachment capability',()=>{
+ it('accepts images only on an approved vision route and prevents silently sending them on a text route',async()=>{
+  const text={id:'harness:qa/model',label:'Text'},visual={id:'harness:qa/visual',label:'Visual',vision:true}
+  vi.stubGlobal('fetch',vi.fn(async(url:string)=>url.includes('power-delivery')?Response.json({ok:true,artifacts:[]}):Response.json({ok:true,sessionId:'a',messages:[],model:text.id,models:[text,visual],canSubmit:true,canUpload:true,canCreate:false})))
+  render(<AyaPowerConversation sessionId="a"/>)
+  const picker=await screen.findByLabelText('Attach files') as HTMLInputElement
+  const selector=screen.getByRole('combobox',{name:'Model'}) as HTMLSelectElement
+  expect(picker.accept).not.toContain('.png')
+  fireEvent.change(selector,{target:{value:visual.id}})
+  expect(picker.accept).toContain('.png')
+  const file=new File([new Uint8Array([1,2,3])],'picture.png',{type:'image/png'})
+  fireEvent.change(picker,{target:{files:[file]}})
+  await screen.findByRole('button',{name:'Remove: picture.png'})
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'Describe'}})
+  expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(false)
+  fireEvent.change(selector,{target:{value:text.id}})
+  expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(true)
+  await screen.findByText('Remove images or select a vision-capable model.')
+  fireEvent.click(screen.getByRole('button',{name:'Remove: picture.png'}))
+  expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(false)
+ })
+ })
