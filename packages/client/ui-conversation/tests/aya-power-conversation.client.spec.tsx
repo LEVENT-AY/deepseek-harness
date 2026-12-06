@@ -167,6 +167,39 @@ describe('truthful task progress transport',()=>{
  })
 })
 
+describe('provisional native text',()=>{
+ it('shows live text as a draft, clears tool-phase text and reloads only canonical final',async()=>{
+  let sent=false,ctl:ReadableStreamDefaultController<Uint8Array>|undefined,taskId=''
+  const encoder=new TextEncoder()
+  const emit=(event:Record<string,unknown>)=>ctl!.enqueue(encoder.encode(JSON.stringify({...event,taskId})+'\n'))
+  vi.stubGlobal('fetch',vi.fn(async(url:string,opts:RequestInit)=>{
+   if(url.includes('power-delivery'))return Response.json({ok:true,artifacts:[]})
+   if(opts.method==='POST'){
+    taskId=JSON.parse(String(opts.body)).taskId
+    expect(new Headers(opts.headers).get('X-AYA-Task-Preview')).toBe('v1')
+    return new Response(new ReadableStream<Uint8Array>({start(c){ctl=c;emit({type:'progress',phase:'model'});emit({type:'preview',text:'Draft <img src=x>'})}}),{headers:{'content-type':'application/x-ndjson'}})
+   }
+   return history('a',sent?[{role:'user',text:'Question'},{role:'assistant',text:'Canonical answer'}]:[])
+  }))
+  const view=render(<AyaPowerConversation sessionId="a"/>)
+  await screen.findByText('Start a conversation')
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'Question'}})
+  fireEvent.click(screen.getByRole('button',{name:'Send'}))
+  await screen.findByText('Draft <img src=x>')
+  expect(screen.getByText('Draft response — not finalized')).toBeTruthy()
+  expect(view.container.querySelector('img')).toBeNull()
+  await act(async()=>{emit({type:'progress',phase:'tools'})})
+  await screen.findByText('Executing tools…')
+  expect(screen.queryByText('Draft <img src=x>')).toBeNull()
+  await act(async()=>{emit({type:'progress',phase:'model'});emit({type:'preview',text:'Second draft'})})
+  await screen.findByText('Second draft')
+  await act(async()=>{sent=true;emit({type:'final',ok:true,state:'worker-exited',finalText:'Canonical answer'});ctl!.close()})
+  await screen.findByText('Canonical answer')
+  expect(screen.queryByText('Second draft')).toBeNull()
+  expect(screen.getAllByText('Canonical answer')).toHaveLength(1)
+ })
+})
+
 describe('signed message allowance',()=>{
  it('shows the actual message budget and disables submission on exhaustion',async()=>{
   vi.stubGlobal('fetch',vi.fn(async(url:string)=>url.includes('power-delivery')?Response.json({ok:true,artifacts:[]}):Response.json({...await history('a',[]).json(),messageRemaining:0,canSubmit:true})))
