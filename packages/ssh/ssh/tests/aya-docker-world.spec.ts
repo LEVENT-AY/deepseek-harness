@@ -267,3 +267,25 @@ describe('AYA verified isolated attachment staging',()=>{
   }finally{try{await Promise.all([seed?.cleanup(),worker?.cleanup()])}finally{await rm(stateRoot,{recursive:true,force:true})}}
  },120_000)
 })
+
+ describe('AYA bounded Native visual admission',()=>{
+ it('normalizes a real PNG into the private native store and forwards the image on the same canonical request',async()=>{
+ const stateRoot=await mkdtemp(join(tmpdir(),'aya-vision-state-'))
+ let seed:Awaited<ReturnType<typeof world>>|undefined,worker:Awaited<ReturnType<typeof world>>|undefined
+ try{
+  seed=await world('vision-schema')
+  const profile={provider:'mock',model:'mock',vision:true,contextWindow:32768,maxOutputTokens:512,tools:[...seed.ctx!.tools.getAll()].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).map(d=>({name:d.name,description:d.description,parameters:d.parameters}))}
+  await seed.cleanup();seed=undefined
+  worker=await world('durable')
+  const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64')
+  const input={name:'aya-input-'+randomUUID()+'-0.png',bytes,digest:createHash('sha256').update(bytes).digest('hex')}
+  const base={stateRoot,storageKey:'e'.repeat(64),scope:{projectId:'vision_project',workspaceId:'vision_workspace',sessionId:'vision_session'},profile,authorize:async()=>true,maxToolCalls:2,...worker.transport,prompt:'Describe this image'}
+  await expect(executePrivateNativeHost({...base,profile:{...profile,vision:false},inputs:[input],async *dispatch(){throw Error('must not dispatch')}})).rejects.toThrow('DENIED')
+  let calls=0
+  const result=await executePrivateNativeHost({...base,inputs:[input],async *dispatch(body:any){calls++;const ordinary=body.messages.find((m:any)=>m.role==='user'&&!m.runtimeContext);expect(ordinary.content[0].text).toBe('Describe this image');expect(ordinary.content[1].type).toBe('image');expect(ordinary.content[1].mediaType).toMatch(/^image\/(png|jpeg|webp)$/);expect(Buffer.from(ordinary.content[1].data,'base64').length).toBeGreaterThan(0);yield* textResponse('Visual fixture complete')}})
+  expect(calls).toBe(1);expect(result.finalText).toBe('Visual fixture complete')
+  console.log('AYA_NATIVE_VISUAL_ADMISSION=PASS')
+  await worker.cleanup();worker=undefined
+ }finally{try{await Promise.all([seed?.cleanup(),worker?.cleanup()])}finally{await rm(stateRoot,{recursive:true,force:true})}}
+ },120_000)
+ })

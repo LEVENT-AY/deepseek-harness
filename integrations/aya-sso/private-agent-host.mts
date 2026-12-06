@@ -16,6 +16,7 @@ import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
+import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
 import { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
 import { SshFileSystem } from '@deepseek-ai/dsh-fs-ssh'
@@ -53,7 +54,7 @@ class RelayOnlyAdapter extends LlmAdapter {
  async resolveModel(provider,model){
   const p=this.profile
   if(provider!==p.provider||model!==p.model)return deny()
-  return {provider,id:model,name:model,defaultMaxTokens:p.maxOutputTokens,context:{contextWindow:p.contextWindow}}
+  return {provider,id:model,name:model,defaultMaxTokens:p.maxOutputTokens,context:{contextWindow:p.contextWindow},inputModalities:p.vision===true?['text','image']:['text']}
  }
  async *stream(){deny()}
 }
@@ -78,6 +79,7 @@ export async function mountPrivateNativeWorld(ctx,connection,projectRoot,profile
  await ctx.plugin(ToolFs,{read:true,write:true,edit:false,applyPatch:false,readImage:false})
  await ctx.plugin(ToolBash,{enableRunInBackground:false,promoteOnTimeout:false})
  await ctx.plugin(Jsonl,{root:projectRoot,compression:'none'})
+ if(profile.vision===true)await ctx.plugin(LocalAttachmentStore,{dshHome:join(projectRoot,'vision'),maxImageBytes:2*1024*1024,maxImagesPerMessage:4,maxMessageImageBytes:4*1024*1024,maxImagePixels:16_000_000,maxImageDimension:4096,normalizedImageMaxPixels:1024*1024,normalizedImageMaxDimension:1536,normalizedImageMaxBytes:384*1024,imageCompressionConcurrency:1})
  await ctx.plugin(AgentLoop,{agents:[]})
  ctx.effect(()=>ctx.llm.registerAdapter([profile.provider],new RelayOnlyAdapter(profile)))
 }
@@ -129,7 +131,19 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
  try{
   await connection.ready
   await mountPrivateNativeWorld(ctx,connection,projectRoot,pinned)
-  await stageInputs(ctx,files,signal,authorize)
+  const imageParts=[],documentFiles=[]
+  for(const file of files){
+   const ext=file.name.split('.').at(-1)
+   const mediaType=ext==='png'?'image/png':ext==='jpg'||ext==='jpeg'?'image/jpeg':ext==='webp'?'image/webp':undefined
+   if(!mediaType){documentFiles.push(file);continue}
+   if(pinned.vision!==true||await authorize()!==true)return deny()
+   signal.throwIfAborted()
+   const attachment=await ctx.attachments.saveImage({data:file.bytes,mediaType,name:file.name})
+   if(attachment.bytes>384*1024||!['image/png','image/jpeg','image/webp'].includes(attachment.mediaType))return deny()
+   imageParts.push({type:'image',attachment})
+  }
+  if(imageParts.reduce((n,p)=>n+p.attachment.bytes,0)>512*1024)return deny()
+  await stageInputs(ctx,documentFiles,signal,authorize)
   const router=createNativeAgentRunRouter({isAgentLoopRequest,maxRuns:1})
   ctx.tools.guard(exec=>router.guard(exec))
   ctx.on('tools/execute',(exec,next)=>router.execute(exec,next))
@@ -154,7 +168,21 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
   if(definitions.map(d=>d.name).join(',')!=='bash,read,write')return deny()
   registration=router.register({run:{scope,profile:pinned,signal,maxToolCalls,allowHistoricalModelRoutes:true},agent,definitions,authorize:async()=>authorize(),
    async *dispatch(_run,body,callSignal){
-    for await(const chunk of dispatch(body,callSignal)){
+    const messages=[]
+     let imageBytes=0,imageCount=0
+     for(const m of body.messages){
+      const content=[]
+      for(const block of m.content){
+       if(block.type!=='image-ref'){content.push(block);continue}
+       if(pinned.vision!==true||++imageCount>4||await authorize()!==true)return deny()
+       callSignal.throwIfAborted()
+       const stored=await ctx.attachments.readImage(block.attachment,callSignal)
+       if(stored.data.byteLength!==block.attachment.bytes||stored.data.byteLength>384*1024||(imageBytes+=stored.data.byteLength)>512*1024)return deny()
+       content.push({type:'image',mediaType:stored.ref.mediaType,data:Buffer.from(stored.data).toString('base64')})
+      }
+      messages.push({...m,content})
+     }
+     for await(const chunk of dispatch({...body,messages},callSignal)){
      if(chunk.type==='finish'&&chunk.reason?.kind==='stop')terminalStop=true
      yield chunk
     }
@@ -164,7 +192,7 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
   signal.throwIfAborted()
   if(await authorize()!==true)return deny()
   signal.throwIfAborted()
-  agent.followup(createUserMessage({content:[{type:'text',text:prompt}],source:{kind:'user'}}))
+  agent.followup(createUserMessage({content:[{type:'text',text:prompt},...imageParts],source:{kind:'user'}}))
   await agent.whenIdle()
   signal.throwIfAborted()
   if(streamError)throw streamError

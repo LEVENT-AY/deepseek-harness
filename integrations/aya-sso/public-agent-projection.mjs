@@ -60,6 +60,12 @@ export function projectTrustedNativeAgentRequest(options,run,isAgentLoopRequest)
   const content=m.content.map(b=>{
    if(++blocks>4096||!obj(b))return deny()
    if(exact(b,['type','text'])&&(b.type==='text'||role==='assistant'&&b.type==='reasoning'))return {type:b.type,text:str(b.text)}
+   if(b.type==='image'&&role==='user'&&!runtimeContext&&p.vision===true&&exact(b,['type','attachment'])&&exact(b.attachment,['attachmentId','mediaType','bytes','width','height','name','originalDimensions'])){
+    const a=b.attachment
+    if(!/^sha256:[a-f0-9]{64}$/.test(a.attachmentId)||!['image/png','image/jpeg','image/webp'].includes(a.mediaType)||!Number.isSafeInteger(a.bytes)||a.bytes<1||a.bytes>384*1024||!Number.isSafeInteger(a.width)||!Number.isSafeInteger(a.height)||a.width<1||a.height<1||a.width*a.height>1024*1024||Math.max(a.width,a.height)>1536)return deny()
+    charge(a.bytes+128)
+    return {type:'image-ref',attachment:structuredClone(a)}
+   }
    if(role==='assistant'&&exact(b,['type','id','name','arguments'])&&b.type==='tool-call'&&validId(b.id)&&names.has(b.name)&&!seen.has(b.id)){
     seen.add(b.id);pending.add(b.id)
     return {type:'tool-call',id:str(b.id,128),name:str(b.name,64),arguments:str(b.arguments,65536)}
