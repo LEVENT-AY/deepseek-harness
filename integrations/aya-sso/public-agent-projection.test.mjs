@@ -103,3 +103,12 @@ test('trusted provider stream publishes tool batch only after clean EOF, no perm
  assert.deepEqual(chunks,[frame,finish])
  assert.equal(f.gate.guard(f.call()),undefined)
 })
+
+test('preserves trusted runtime reminder separately from ordinary signed user text',()=>{
+ const o=options();o.messages.splice(1,0,{id:'context',role:'user',source:{kind:'runtime-context',form:'snapshot',sections:[{name:'working-directory:current',text:'Current directory /data/workspace'}]},content:[{type:'text',text:'<system-reminder>Current directory /data/workspace</system-reminder>'}]});
+ const body=projectTrustedNativeAgentRequest(marked(o),run,isAgentLoopRequest);
+ assert.equal(body.messages[0].runtimeContext,undefined);assert.equal(body.messages[1].runtimeContext,true);
+ for(const mutate of [o=>o.messages[1].source.kind='unknown',o=>o.messages[1].source.sections=[{name:4,text:'bad'}],o=>o.messages[0].source={kind:'runtime-context',form:'snapshot',sections:[]},o=>o.messages[1].source.extra=true]){
+  const x=options();x.messages.splice(1,0,structuredClone(o.messages[1]));mutate(x);assert.throws(()=>projectTrustedNativeAgentRequest(marked(x),run,isAgentLoopRequest),/DENIED/)
+ }
+})

@@ -6,6 +6,9 @@ const obj=x=>!!x&&typeof x==='object'&&!Array.isArray(x)
 const exact=(x,keys)=>obj(x)&&Object.keys(x).every(k=>keys.includes(k))
 const validId=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x)
 const deny=()=>{throw Error('AYA_NATIVE_AGENT_PROJECTION_DENIED')}
+// Session snapshots use JSON objects with different prototypes from the live
+// registry. Compare their exact JSON data, preserving array/schema order.
+const sameJson=(a,b)=>a!==undefined&&b!==undefined&&isDeepStrictEqual(JSON.parse(JSON.stringify(a)),JSON.parse(JSON.stringify(b)))
 const route=(p,m)=>typeof p==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(p)&&typeof m==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,135}$/.test(m)&&!m.includes('://')&&('harness:'+p+'/'+m).length<=145
 /** Input is the original marked object at the existing llm/stream waterfall.
  * Never accept this projection from a worker, browser or unmarked LLM caller.
@@ -21,8 +24,8 @@ export function projectTrustedNativeAgentRequest(options,run,isAgentLoopRequest)
   !Number.isSafeInteger(options.maxTokens)||options.maxTokens<1||options.maxTokens>p.maxOutputTokens||
   !exact(options,['provider','model','maxTokens','messages','tools','toolHistory','sessionId','signal'])||
   !Array.isArray(p.tools)||p.tools.length<1||p.tools.length>64||
-  !isDeepStrictEqual(options.tools,p.tools)||!exact(options.toolHistory,['tools','updates'])||
-  !isDeepStrictEqual(options.toolHistory.tools,p.tools)||!Array.isArray(options.toolHistory.updates)||options.toolHistory.updates.length||
+  !sameJson(options.tools,p.tools)||!exact(options.toolHistory,['tools','updates'])||
+  !sameJson(options.toolHistory.tools,p.tools)||!Array.isArray(options.toolHistory.updates)||options.toolHistory.updates.length||
   !Array.isArray(options.messages)||options.messages.length<1||options.messages.length>256||!Object.isFrozen(options.messages))return deny()
  let bytes=1024,blocks=0
  const charge=n=>{bytes+=n;if(bytes>2000000)deny()}
@@ -40,7 +43,15 @@ export function projectTrustedNativeAgentRequest(options,run,isAgentLoopRequest)
   if(role==='system'&&(m.source.kind!=='system-prompt'))return deny()
   if(role==='tool'&&(!exact(m.source,['kind','callId'])||m.source.kind!=='tool'||m.source.callId!==m.toolCallId||!pending.delete(m.toolCallId)||
     m.isError!==undefined&&typeof m.isError!=='boolean'))return deny()
-  if(role==='user')hasUser=true
+  const runtimeContext=role==='user'&&m.source.kind==='runtime-context'
+  if(role==='user'){
+   if(runtimeContext){
+    if(!hasUser||!exact(m.source,['kind','form','sections'])||m.source.form!=='snapshot'||!Array.isArray(m.source.sections)||m.source.sections.length>16||m.source.sections.some(s=>!exact(s,['name','text'])||typeof s.name!=='string'||!validId(s.name.replaceAll(':','_'))||typeof s.text!=='string'||Buffer.byteLength(s.text)>16384)||m.content.length!==1||m.content[0]?.type!=='text')return deny()
+   }else{
+    if(!exact(m.source,['kind'])||m.source.kind!=='user')return deny()
+    hasUser=true
+   }
+  }
   const content=m.content.map(b=>{
    if(++blocks>4096||!obj(b))return deny()
    if(exact(b,['type','text'])&&(b.type==='text'||role==='assistant'&&b.type==='reasoning'))return {type:b.type,text:str(b.text)}
@@ -50,7 +61,7 @@ export function projectTrustedNativeAgentRequest(options,run,isAgentLoopRequest)
    }
    return deny()
   })
-  return {role,content,...(role==='tool'?{toolCallId:m.toolCallId,isError:m.isError===true}:{})}
+  return {role,content,...(runtimeContext?{runtimeContext:true}:{}),...(role==='tool'?{toolCallId:m.toolCallId,isError:m.isError===true}:{})}
  })
  if(!hasUser||pending.size||!['user','tool'].includes(messages.at(-1).role))return deny()
  options.signal?.throwIfAborted()
@@ -112,7 +123,7 @@ export function createNativeToolGate({run,agent,definitions,authorize}){
   !(run.signal instanceof AbortSignal))return deny()
  const pinned=new Map()
  for(const def of definitions){
-  if(!obj(def)||pinned.has(def.name)||typeof def.execute!=='function'||!run.profile.tools.some(t=>t.name===def.name&&t.description===def.description&&isDeepStrictEqual(t.parameters,def.parameters)))return deny()
+  if(!obj(def)||pinned.has(def.name)||typeof def.execute!=='function'||!run.profile.tools.some(t=>t.name===def.name&&t.description===def.description&&sameJson(t.parameters,def.parameters)))return deny()
   pinned.set(def.name,def)
  }
  if(pinned.size!==run.profile.tools.length)return deny()

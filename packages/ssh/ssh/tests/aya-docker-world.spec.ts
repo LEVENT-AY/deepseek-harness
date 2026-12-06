@@ -106,7 +106,7 @@ describe('AYA Native execution world over network-none Docker',()=>{
         const adapter=new MockAdapter([],undefined,512)
         ctx.effect(()=>ctx.llm.registerAdapter(['mock'],adapter))
         const agent=await ctx.agentLoop.create(brandString<SessionId>('aya-world-'+label),{provider:'mock',model:'mock'},{cwd:root})
-        const definitions=ctx.tools.getAll(agent)
+        const definitions=[...ctx.tools.getAll(agent)].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)
         expect(definitions.map(d=>d.name).sort()).toEqual(['bash','read','write'])
         const router=createNativeAgentRunRouter({isAgentLoopRequest,maxRuns:1})
         ctx.tools.guard(exec=>router.guard(exec))
@@ -120,7 +120,7 @@ describe('AYA Native execution world over network-none Docker',()=>{
           agent,definitions,authorize:async()=>true,
           async *dispatch(_run:unknown,body:any){
             calls++
-            if(calls===1)yield* toolCallResponse('write-1','write',{file_path:root+'/app.js',content:'console.log("APP_'+label+'")'})
+            if(calls===1){expect(body.messages.filter((m:any)=>m.role==='user'&&!m.runtimeContext).at(-1)?.content).toEqual([{type:'text',text:'Create and run app '+label}]);expect(body.messages.some((m:any)=>m.runtimeContext===true)).toBe(true);yield* toolCallResponse('write-1','write',{file_path:root+'/app.js',content:'console.log("APP_'+label+'")'})}
             else {
               const result=body.messages.at(-1)
               expect(result.role).toBe('tool');expect(result.isError).toBe(false)
