@@ -7,7 +7,18 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { describe, it, expect } from 'vitest'
-import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
+import * as ToolFs from '@deepseek-ai/dsh-tool-fs'
+import * as ToolBash from '@deepseek-ai/dsh-tool-bash'
+import { LocalBashExecutor } from '@deepseek-ai/dsh-bash-local'
+import { ShellEnvRegistry } from '@deepseek-ai/dsh-shell-env'
+import { MockAdapter,textResponse,toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
+import { createNativeAgentRunRouter } from '../../../../integrations/aya-sso/public-agent-projection.mjs'
 import { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
 import { SshFileSystem } from '@deepseek-ai/dsh-fs-ssh'
 import { SshSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-ssh'
@@ -58,10 +69,16 @@ async function world(label: string) {
     })
     await connection.ready
     ctx.provide('ssh',connection as never)
-    await ctx.plugin(SessionProjectionRegistry)
+    await mountAgentLoopTestDependencies(ctx)
     await ctx.plugin(SandboxPolicyService,{mode:'workspace-write',workspaceRoot:root})
     await ctx.plugin(SshFileSystem)
     await ctx.plugin(SshSubprocessRuntime)
+    await ctx.plugin(WorkingDirectory,{defaultDirectory:root})
+    await ctx.plugin(LocalBashExecutor,{cwd:root,timeoutMs:10000,maxTimeoutMs:10000,maxOutputBytes:8192,maxSpillBytes:65536})
+    await ctx.plugin(ShellEnvRegistry,{dshHome:'/data/dsh'})
+    await ctx.plugin(ToolFs,{read:true,write:true,edit:false,applyPatch:false,readImage:false})
+    await ctx.plugin(ToolBash,{enableRunInBackground:false,promoteOnTimeout:false})
+    await ctx.plugin(AgentLoop,{agents:[]})
     const target=await ctx.fs.resolve(root+'/index.html')
     await ctx.fs.writeText(target,'<h1>'+label+'</h1>',{kind:'createIfAbsent'})
     return {ctx,connection,target,name,cleanup}
@@ -84,6 +101,44 @@ describe('AYA Native execution world over network-none Docker',()=>{
         await expect(w.connection.connectStream({path:'/tmp/other/forged',capability:'0'.repeat(64)})).rejects.toThrow('DENIED')
       }
       await Promise.all([run(a,'A'),run(b,'B')])
+      const native=async(w:NonNullable<typeof a>,label:string)=>{
+        const {ctx}=w
+        const adapter=new MockAdapter([],undefined,512)
+        ctx.effect(()=>ctx.llm.registerAdapter(['mock'],adapter))
+        const agent=await ctx.agentLoop.create(brandString<SessionId>('aya-world-'+label),{provider:'mock',model:'mock'},{cwd:root})
+        const definitions=ctx.tools.getAll(agent)
+        expect(definitions.map(d=>d.name).sort()).toEqual(['bash','read','write'])
+        const router=createNativeAgentRunRouter({isAgentLoopRequest,maxRuns:1})
+        ctx.tools.guard(exec=>router.guard(exec))
+        ctx.on('tools/execute',(exec,next)=>router.execute(exec,next))
+        ctx.on('llm/stream',request=>router.stream(request))
+        const ctl=new AbortController()
+        let calls=0
+        const handle=router.register({
+          run:{scope:{sessionId:agent.session.id},profile:{provider:'mock',model:'mock',maxOutputTokens:512,tools:definitions.map(d=>({name:d.name,description:d.description,parameters:d.parameters}))},signal:ctl.signal,maxToolCalls:3},
+          agent,definitions,authorize:async()=>true,
+          async *dispatch(_run:unknown,body:any){
+            calls++
+            if(calls===1)yield* toolCallResponse('write-1','write',{file_path:root+'/app.js',content:'console.log("APP_'+label+'")'})
+            else {
+              const result=body.messages.at(-1)
+              expect(result.role).toBe('tool');expect(result.isError).toBe(false)
+              if(calls===2){expect(result.toolCallId).toBe('write-1');yield* toolCallResponse('run-1','bash',{description:'Run isolated application',command:'node app.js'})}
+              else if(calls===3){expect(JSON.stringify(result.content)).toContain('APP_'+label);yield* toolCallResponse('read-1','read',{file_path:root+'/app.js'})}
+              else {expect(JSON.stringify(result.content)).toContain('APP_'+label);yield* textResponse('Finished '+label)}
+            }
+          }
+        })
+        try{
+          agent.followup(createUserMessage({content:[{type:'text',text:'Create and run app '+label}],source:{kind:'user'}}))
+          await agent.whenIdle()
+          expect(calls).toBe(4)
+          expect(adapter.requests).toEqual([])
+          expect(agent.session.deriveMessages().at(-1)?.content).toEqual([{type:'text',text:'Finished '+label}])
+          expect(await ctx.fs.readText(await ctx.fs.resolve(root+'/app.js'))).toBe('console.log("APP_'+label+'")')
+        }finally{await handle.close();ctl.abort()}
+      }
+      await Promise.all([native(a,'A'),native(b,'B')])
     }finally{await Promise.allSettled([a?.cleanup(),b?.cleanup()]).then(results=>{for(const r of results)if(r.status==='rejected')throw r.reason})}
   },120_000)
 })

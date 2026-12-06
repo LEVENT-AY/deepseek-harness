@@ -21,7 +21,7 @@ type Config = {
   signal: AbortSignal
 }
 const pathPattern = /^\/tmp\/dsh-ssh-[A-Za-z0-9]+$/
-const endpointPattern = /^[A-Za-z0-9._-]{1,128}$/
+const endpointPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\/(stdin|stdout|stderr|control|terminal)$/
 
 export function createAyaAttachedConnection(config: Config) {
   if (!/^[a-f0-9]{64}$/.test(config.helperHash) || !(config.signal instanceof AbortSignal)) throw DENIED()
