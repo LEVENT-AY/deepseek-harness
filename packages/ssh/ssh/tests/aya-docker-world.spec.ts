@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { mkdtemp,rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { executePrivateNativeHost } from '../../../../integrations/aya-sso/private-agent-host.mts'
+import { readPrivateNativeHistory, executePrivateNativeHost } from '../../../../integrations/aya-sso/private-agent-host.mts'
 import { resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { describe, it, expect } from 'vitest'
@@ -182,6 +182,10 @@ describe('AYA durable private Native Host over replacement Docker workers',()=>{
    }})
    expect(calls).toBe(2)
    expect(resumed).toEqual({finalText:'Second turn complete'})
+   const read={stateRoot,storageKey:base.storageKey,scope,signal:new AbortController().signal,authorize:async()=>true}
+   expect(await readPrivateNativeHistory(read)).toEqual([{role:'user',text:'Create durable file'},{role:'assistant',text:'First turn complete'},{role:'user',text:'Read my durable file'},{role:'assistant',text:'Second turn complete'}])
+   expect(await readPrivateNativeHistory({...read,storageKey:'d'.repeat(64)})).toEqual([])
+   await expect(readPrivateNativeHistory({...read,authorize:async()=>false})).rejects.toThrow('DENIED')
    await second.cleanup();second=undefined;retainedVolume=undefined
   }finally{
    try{await Promise.all([seed?.cleanup(),first?.cleanup(),second?.cleanup()])}finally{

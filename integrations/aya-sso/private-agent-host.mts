@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import { isAbsolute, join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import SessionStore, { Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -37,13 +37,13 @@ const sorted=defs=>[...defs].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)
 /** Only a preconfigured trusted absolute directory may own session logs.
  * Use a project key derived from authenticated owner+project coordinates;
  * there is no browser/worker path input. Reject links and unsafe permissions. */
-async function projectState(stateRoot,storageKey){
+async function projectState(stateRoot,storageKey,create=true){
  if(typeof stateRoot!=='string'||!isAbsolute(stateRoot)||!hash(storageKey))return deny()
  const base=resolve(stateRoot)
  const info=await lstat(base)
  if(!info.isDirectory()||info.isSymbolicLink()||await realpath(base)!==base||(info.mode&0o077)!==0)return deny()
  const directory=join(base,storageKey)
- try{await mkdir(directory,{mode:0o700})}catch(error){if(error?.code!=='EEXIST')throw error}
+ if(create){try{await mkdir(directory,{mode:0o700})}catch(error){if(error?.code!=='EEXIST')throw error}}
  const child=await lstat(directory)
  if(!child.isDirectory()||child.isSymbolicLink()||await realpath(directory)!==directory||(child.mode&0o077)!==0)return deny()
  return directory
@@ -181,4 +181,43 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
    }
   }
  }
+}
+
+/** Trusted owner-scoped reader only, no Docker or provider dispatch. The
+ * launcher resolves ownership from DB before passing the project storage key.
+ * Native persistence opens with read access, never creates or resumes a writer.
+ * This is a bounded ordinary-text presentation, not a second transcript. */
+export async function readPrivateNativeHistory({stateRoot,storageKey,scope,signal,authorize}){
+ if(!(signal instanceof AbortSignal)||!id(scope?.sessionId)||!id(scope?.projectId)||!id(scope?.workspaceId)||typeof authorize!=='function')return deny()
+ signal.throwIfAborted()
+ if(await authorize()!==true)return deny()
+ let directory
+ try{directory=await projectState(stateRoot,storageKey,false)}catch(error){if(error?.code==='ENOENT')return [];throw error}
+ const ctx=new Context()
+ let handle
+ try{
+  await ctx.plugin(Jsonl,{root:directory,compression:'none'})
+  const info=await ctx.sessionPersistence.stat(scope.sessionId,{signal})
+  if(!info)return []
+  if(info.header.id!==scope.sessionId||info.header.cwd!==root||info.header.isSeeded||info.formatStatus==='migration-required'||(info.sizeBytes??0)>16*1024*1024)return deny()
+  handle=await ctx.sessionPersistence.open(scope.sessionId,'read',{signal})
+  if(handle.header.id!==scope.sessionId||handle.header.cwd!==root||handle.inheritedEventCount!==0)return deny()
+  const stored=await handle.read(0,8193,{signal})
+  if(stored.events.length>8192)return deny()
+  const session=Session.fromRestore(scope.sessionId,stored.events,handle.header,handle.inheritedEventCount,stored.eventState)
+  const messages=[]
+  let bytes=0
+  for(const m of session.deriveMessages().slice().reverse()){
+   if(m.role==='user'&&m.source?.kind!=='user'||m.role!=='user'&&m.role!=='assistant'||m.role==='assistant'&&m.content.some(b=>b.type==='tool-call'))continue
+   const text=m.content.filter(b=>b.type==='text').map(b=>b.text).join('')
+   if(!text.trim())continue
+   const size=Buffer.byteLength(text)
+   if(size>256*1024||bytes+size>1024*1024||messages.length>=128)break
+   bytes+=size
+   messages.push({role:m.role,text})
+  }
+  signal.throwIfAborted()
+  if(await authorize()!==true)return deny()
+  return messages.reverse()
+ }finally{try{await handle?.close()}finally{await ctx.fiber.dispose()}}
 }
