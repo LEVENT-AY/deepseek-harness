@@ -5,6 +5,8 @@ import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller
 import type { ConversationContentProps, ConversationViewsProps, InputZone } from '../contract/slots.ts'
 import { HeroShell, WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
 import css from './ConversationRoot.module.css'
+import { isAyaPublicSurface } from './aya-public-surface.ts'
+import { AyaPublicArtifacts } from './AyaPublicArtifacts.tsx'
 
 function ConversationSessionView({ renderSlot }: ConversationViewsProps) {
   return renderSlot('conversation.session', {})
@@ -214,6 +216,7 @@ export function ConversationContent(props: ConversationContentProps) {
         children: (
           <div className={css.scrollBody} data-conversation-scroll="">
             {sessionId === undefined ? null : <Views />}
+            {sessionId !== undefined && !hero && props.variant === 'main' && isAyaPublicSurface() && <AyaPublicArtifacts key={sessionId} sessionId={sessionId} running={session?.running ?? false} />}
             {composerSeat}
           </div>
         ),

@@ -1,0 +1,6 @@
+.files { width: min(100% - 32px, 720px); margin: 16px auto; display: grid; gap: 8px; box-sizing: border-box; }
+.files h3 { font-size: 13px; font-weight: 600; margin: 0; }
+.file { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid currentColor; border-radius: 10px; text-decoration: none; color: inherit; }
+.name { min-width: 0; overflow-wrap: anywhere; }
+.action { font-size: 12px; opacity: .75; }
+.file:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
