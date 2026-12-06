@@ -176,3 +176,50 @@ describe('signed message allowance',()=>{
   expect(screen.getByText('Message limit reached. Your plan may also have separate provider and token limits.')).toBeTruthy()
  })
 })
+
+describe('durable task outcome reconciliation',()=>{
+ it('does not unlock an occupied task; confirms stop from exact receipt before allowing another send',async()=>{
+  let id='',terminal=false,posts=0
+  vi.stubGlobal('fetch',vi.fn(async(url:string,opts:RequestInit)=>{
+   if(url.includes('power-delivery?taskId=')){
+    expect(url.endsWith(id)).toBe(true)
+    return Response.json({ok:true,task:{taskId:id,admittedAt:'2026-12-06T12:00:00Z',state:terminal?'worker-cancelled':'occupied',workerClosedAt:terminal?'2026-12-06T12:00:01Z':null}})
+   }
+   if(url.includes('power-delivery'))return Response.json({ok:true,artifacts:[]})
+   if(opts.method==='POST'){
+    posts++;id=JSON.parse(String(opts.body)).taskId
+    return new Promise<Response>((_resolve,reject)=>{opts.signal!.addEventListener('abort',()=>reject(Error('cancelled')),{once:true})})
+   }
+   return history('a')
+  }))
+  render(<AyaPowerConversation sessionId="a"/>)
+  await screen.findByText('Start a conversation')
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'Question'}})
+  fireEvent.click(screen.getByRole('button',{name:'Send'}))
+  await waitFor(()=>expect(posts).toBe(1))
+  fireEvent.click(screen.getByRole('button',{name:'Stop'}))
+  await screen.findByText('The task is still active. Refresh to check again.')
+  expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(true)
+  terminal=true
+  await waitFor(()=>expect((screen.getByRole('button',{name:'Refresh'}) as HTMLButtonElement).disabled).toBe(false))
+  fireEvent.click(screen.getByRole('button',{name:'Refresh'}))
+  await screen.findByText('Task cancellation confirmed.')
+  await waitFor(()=>expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(false))
+  expect(posts).toBe(1)
+ })
+ it('never treats missing or mismatched receipt as successful cancellation',async()=>{
+  let id=''
+  vi.stubGlobal('fetch',vi.fn(async(url:string,opts:RequestInit)=>{
+   if(url.includes('power-delivery?taskId='))return Response.json({ok:true,task:{taskId:id+'-wrong',admittedAt:'2026-12-06T12:00:00Z',state:'worker-cancelled',workerClosedAt:'2026-12-06T12:00:01Z'}})
+   if(url.includes('power-delivery'))return Response.json({ok:true,artifacts:[]})
+   if(opts.method==='POST'){id=JSON.parse(String(opts.body)).taskId;return Response.json({ok:false},{status:503})}
+   return history('a')
+  }))
+  render(<AyaPowerConversation sessionId="a"/>)
+  await screen.findByText('Start a conversation')
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'Question'}})
+  fireEvent.click(screen.getByRole('button',{name:'Send'}))
+  await screen.findByText('Task outcome is not confirmed. Refresh to check again.')
+  expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(true)
+ })
+})

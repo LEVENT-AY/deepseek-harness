@@ -11,9 +11,9 @@ type Message={role:'user'|'assistant';text:string;sources?:Source[];truncated?:b
 type Model={id:string;label:string;vision?:true;webSearch?:true}
 type History={messages:Message[];model:string|null;models:Model[];canSubmit:boolean;canUpload:boolean;canCreate:boolean;messageRemaining?:number}
 const copy={
- en:{remaining:'Messages remaining',messageLimit:'Message limit reached. Your plan may also have separate provider and token limits.',admitted:'Task accepted',searching:'Searching the web…',modeling:'Generating response…',tools:'Executing tools…',finalizing:'Finalizing result…',stopping:'Stop requested. Checking task status…',limit:'Usage limit reached.',conflict:'Task is busy or already submitted. Refresh before retrying.',you:'You',assistant:'AYA SOFIA',prompt:'What would you like to do?',send:'Send',stop:'Stop',working:'Working…',loading:'Loading conversation…',retry:'Refresh',failed:'Unable to complete or confirm the request. Refresh before trying again.',unavailable:'The agent is not available for this plan.',attach:'Attach files',create:'Downloadable result',invalid:'Up to four supported files, 2 MB each and 4 MB total.',empty:'Start a conversation',remove:'Remove',model:'Model',choose:'Choose a model',vision:'Images supported',search:'Search the web',sources:'Search sources',limited:'Some sources were omitted.',noSources:'No sources returned.',searchDenied:'Turn off search or select a search-capable model. Search questions must be at most 2048 bytes.',imageDenied:'Remove images or select a vision-capable model.'},
- ar:{remaining:'الرسائل المتبقية',messageLimit:'تم بلوغ حد الرسائل. قد توجد أيضاً حدود مستقلة للنموذج والتوكنات.',admitted:'تم قبول المهمة',searching:'جارٍ البحث عبر الإنترنت…',modeling:'جارٍ توليد الجواب…',tools:'جارٍ تنفيذ الأدوات…',finalizing:'جارٍ إنهاء النتيجة…',stopping:'تم طلب الإيقاف. جارٍ التحقق من حالة المهمة…',limit:'تم بلوغ حد الاستخدام.',conflict:'المهمة مشغولة أو سبق إرسالها. حدّث المحادثة قبل المحاولة.',you:'أنت',assistant:'AYA SOFIA',prompt:'بماذا تريد أن أساعدك؟',send:'إرسال',stop:'إيقاف',working:'جارٍ التنفيذ…',loading:'جارٍ تحميل المحادثة…',retry:'تحديث',failed:'تعذّر إكمال الطلب أو تأكيده. حدّث المحادثة قبل المحاولة مرة أخرى.',unavailable:'الوكيل غير متاح لهذه الباقة.',attach:'إرفاق ملفات',create:'نتيجة قابلة للتنزيل',invalid:'حتى أربعة ملفات مدعومة، 2 ميغابايت لكل ملف و4 ميغابايت إجمالاً.',empty:'ابدأ محادثة',remove:'إزالة',model:'النموذج',choose:'اختر نموذجاً',vision:'يدعم الصور',search:'البحث عبر الإنترنت',sources:'مصادر البحث',limited:'لم تُعرض بعض المصادر.',noSources:'لم تُرجع مصادر.',searchDenied:'أوقف البحث أو اختر نموذجاً يدعم البحث. الحد الأقصى للسؤال 2048 بايت.',imageDenied:'أزل الصور أو اختر نموذجاً يدعم تحليل الصور.'},
- tr:{remaining:'Kalan mesajlar',messageLimit:'Mesaj sınırına ulaşıldı. Sağlayıcı ve token sınırları ayrıca geçerli olabilir.',admitted:'Görev kabul edildi',searching:'Web’de aranıyor…',modeling:'Yanıt oluşturuluyor…',tools:'Araçlar çalışıyor…',finalizing:'Sonuç tamamlanıyor…',stopping:'Durdurma istendi. Görev durumu kontrol ediliyor…',limit:'Kullanım sınırına ulaşıldı.',conflict:'Görev meşgul veya zaten gönderildi. Yeniden denemeden önce yenileyin.',you:'Siz',assistant:'AYA SOFIA',prompt:'Size nasıl yardımcı olabilirim?',send:'Gönder',stop:'Durdur',working:'Çalışıyor…',loading:'Sohbet yükleniyor…',retry:'Yenile',failed:'İstek tamamlanamadı veya doğrulanamadı. Tekrar denemeden önce yenileyin.',unavailable:'Bu pakette ajan kullanılamıyor.',attach:'Dosya ekle',create:'İndirilebilir sonuç',invalid:'En fazla dört desteklenen dosya, her biri 2 MB ve toplam 4 MB.',empty:'Sohbet başlat',remove:'Kaldır',model:'Model',choose:'Model seçin',vision:'Görseller desteklenir',search:'Web’de ara',sources:'Arama kaynakları',limited:'Bazı kaynaklar gösterilmedi.',noSources:'Kaynak bulunamadı.',searchDenied:'Aramayı kapatın veya arama destekli bir model seçin. Soru en fazla 2048 bayt olabilir.',imageDenied:'Görselleri kaldırın veya görsel destekli bir model seçin.'},
+ en:{occupied:'The task is still active. Refresh to check again.',cancelled:'Task cancellation confirmed.',workerFailed:'Task stopped with an error. Review the conversation before retrying.',workerExited:'Worker stopped. Review the saved conversation for the result.',unknown:'Task outcome is not confirmed. Refresh to check again.',remaining:'Messages remaining',messageLimit:'Message limit reached. Your plan may also have separate provider and token limits.',admitted:'Task accepted',searching:'Searching the web…',modeling:'Generating response…',tools:'Executing tools…',finalizing:'Finalizing result…',stopping:'Stop requested. Checking task status…',limit:'Usage limit reached.',conflict:'Task is busy or already submitted. Refresh before retrying.',you:'You',assistant:'AYA SOFIA',prompt:'What would you like to do?',send:'Send',stop:'Stop',working:'Working…',loading:'Loading conversation…',retry:'Refresh',failed:'Unable to complete or confirm the request. Refresh before trying again.',unavailable:'The agent is not available for this plan.',attach:'Attach files',create:'Downloadable result',invalid:'Up to four supported files, 2 MB each and 4 MB total.',empty:'Start a conversation',remove:'Remove',model:'Model',choose:'Choose a model',vision:'Images supported',search:'Search the web',sources:'Search sources',limited:'Some sources were omitted.',noSources:'No sources returned.',searchDenied:'Turn off search or select a search-capable model. Search questions must be at most 2048 bytes.',imageDenied:'Remove images or select a vision-capable model.'},
+ ar:{occupied:'المهمة ما زالت نشطة. حدّث للتحقق مجدداً.',cancelled:'تم تأكيد إلغاء المهمة.',workerFailed:'توقفت المهمة بسبب خطأ. راجع المحادثة قبل المحاولة مجدداً.',workerExited:'انتهى تشغيل العامل. راجع المحادثة المحفوظة لمعرفة النتيجة.',unknown:'حالة المهمة غير مؤكدة. حدّث للتحقق مجدداً.',remaining:'الرسائل المتبقية',messageLimit:'تم بلوغ حد الرسائل. قد توجد أيضاً حدود مستقلة للنموذج والتوكنات.',admitted:'تم قبول المهمة',searching:'جارٍ البحث عبر الإنترنت…',modeling:'جارٍ توليد الجواب…',tools:'جارٍ تنفيذ الأدوات…',finalizing:'جارٍ إنهاء النتيجة…',stopping:'تم طلب الإيقاف. جارٍ التحقق من حالة المهمة…',limit:'تم بلوغ حد الاستخدام.',conflict:'المهمة مشغولة أو سبق إرسالها. حدّث المحادثة قبل المحاولة.',you:'أنت',assistant:'AYA SOFIA',prompt:'بماذا تريد أن أساعدك؟',send:'إرسال',stop:'إيقاف',working:'جارٍ التنفيذ…',loading:'جارٍ تحميل المحادثة…',retry:'تحديث',failed:'تعذّر إكمال الطلب أو تأكيده. حدّث المحادثة قبل المحاولة مرة أخرى.',unavailable:'الوكيل غير متاح لهذه الباقة.',attach:'إرفاق ملفات',create:'نتيجة قابلة للتنزيل',invalid:'حتى أربعة ملفات مدعومة، 2 ميغابايت لكل ملف و4 ميغابايت إجمالاً.',empty:'ابدأ محادثة',remove:'إزالة',model:'النموذج',choose:'اختر نموذجاً',vision:'يدعم الصور',search:'البحث عبر الإنترنت',sources:'مصادر البحث',limited:'لم تُعرض بعض المصادر.',noSources:'لم تُرجع مصادر.',searchDenied:'أوقف البحث أو اختر نموذجاً يدعم البحث. الحد الأقصى للسؤال 2048 بايت.',imageDenied:'أزل الصور أو اختر نموذجاً يدعم تحليل الصور.'},
+ tr:{occupied:'Görev hâlâ etkin. Tekrar kontrol etmek için yenileyin.',cancelled:'Görevin iptali doğrulandı.',workerFailed:'Görev hatayla durdu. Yeniden denemeden önce sohbeti kontrol edin.',workerExited:'Çalışan durdu. Sonuç için kayıtlı sohbeti inceleyin.',unknown:'Görev sonucu doğrulanamadı. Tekrar kontrol etmek için yenileyin.',remaining:'Kalan mesajlar',messageLimit:'Mesaj sınırına ulaşıldı. Sağlayıcı ve token sınırları ayrıca geçerli olabilir.',admitted:'Görev kabul edildi',searching:'Web’de aranıyor…',modeling:'Yanıt oluşturuluyor…',tools:'Araçlar çalışıyor…',finalizing:'Sonuç tamamlanıyor…',stopping:'Durdurma istendi. Görev durumu kontrol ediliyor…',limit:'Kullanım sınırına ulaşıldı.',conflict:'Görev meşgul veya zaten gönderildi. Yeniden denemeden önce yenileyin.',you:'Siz',assistant:'AYA SOFIA',prompt:'Size nasıl yardımcı olabilirim?',send:'Gönder',stop:'Durdur',working:'Çalışıyor…',loading:'Sohbet yükleniyor…',retry:'Yenile',failed:'İstek tamamlanamadı veya doğrulanamadı. Tekrar denemeden önce yenileyin.',unavailable:'Bu pakette ajan kullanılamıyor.',attach:'Dosya ekle',create:'İndirilebilir sonuç',invalid:'En fazla dört desteklenen dosya, her biri 2 MB ve toplam 4 MB.',empty:'Sohbet başlat',remove:'Kaldır',model:'Model',choose:'Model seçin',vision:'Görseller desteklenir',search:'Web’de ara',sources:'Arama kaynakları',limited:'Bazı kaynaklar gösterilmedi.',noSources:'Kaynak bulunamadı.',searchDenied:'Aramayı kapatın veya arama destekli bir model seçin. Soru en fazla 2048 bayt olabilir.',imageDenied:'Görselleri kaldırın veya görsel destekli bir model seçin.'},
 }
 export function isAyaPowerConversation(){return (globalThis as {__AYA_POWER_BROWSER_TASK__?:unknown}).__AYA_POWER_BROWSER_TASK__===true}
 const obj=(x:unknown):x is Record<string,unknown>=>typeof x==='object'&&x!==null&&!Array.isArray(x)
@@ -90,6 +90,18 @@ async function readTask(r:Response,taskId:string,signal:AbortSignal,progress:(ph
   return final
  }finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
 }
+type ReceiptState='occupied'|'reconciliation-required'|'admitted-no-lease'|'worker-exited'|'worker-failed'|'worker-cancelled'
+async function taskReceipt(taskId:string,signal:AbortSignal):Promise<ReceiptState>{
+ const x=await json(await fetch('/api/ai-builder/v5/harness/power-delivery?taskId='+encodeURIComponent(taskId),{credentials:'same-origin',cache:'no-store',redirect:'error',signal}))
+ if(!obj(x)||x.ok!==true||!obj(x.task)||x.task.taskId!==taskId||typeof x.task.admittedAt!=='string'||!Number.isFinite(Date.parse(x.task.admittedAt)))throw Error('AYA_RECEIPT')
+ const state=x.task.state
+ if(state==='worker-exited'||state==='worker-failed'||state==='worker-cancelled'){
+  if(typeof x.task.workerClosedAt!=='string'||!Number.isFinite(Date.parse(x.task.workerClosedAt)))throw Error('AYA_RECEIPT')
+  return state
+ }
+ if((state==='occupied'||state==='reconciliation-required'||state==='admitted-no-lease')&&x.task.workerClosedAt===null)return state
+ throw Error('AYA_RECEIPT')
+}
 const imageName=(name:string)=>/\.(png|jpe?g|webp)$/i.test(name)
 function validFiles(files:File[],vision=false){return files.length<=4&&files.reduce((n,f)=>n+f.size,0)<=maxTotal&&files.every(f=>f.size>0&&f.size<=maxFile&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(f.name)&&!f.name.includes('..')&&(/\.(pdf|docx|xlsx|txt|csv)$/i.test(f.name)||vision&&imageName(f.name)))}
 async function encode(file:File){
@@ -99,7 +111,8 @@ async function encode(file:File){
  for(let i=0;i<bytes.length;i+=8192)text+=String.fromCharCode(...bytes.subarray(i,i+8192))
  return {fileName:file.name,base64:btoa(text)}
 }
-export function AyaPowerConversation({sessionId}:{sessionId:string}){
+export function AyaPowerConversation({sessionId}:{sessionId:string}){return <PowerConversationSession key={sessionId} sessionId={sessionId}/>}
+function PowerConversationSession({sessionId}:{sessionId:string}){
  const lang=document.documentElement.lang.split('-')[0],words=lang==='ar'?copy.ar:lang==='tr'?copy.tr:copy.en
  const [history,setHistory]=useState<History|null>(null),[loading,setLoading]=useState(true),[revision,setRevision]=useState(0)
  const [selected,setSelected]=useState<string|null>(null)
@@ -108,11 +121,12 @@ export function AyaPowerConversation({sessionId}:{sessionId:string}){
  const searchCapable=history?.models.find(m=>m.id===selectedModel)?.webSearch===true
  const [search,setSearch]=useState(false)
  const [phase,setPhase]=useState<Phase|null>(null),[stopRequested,setStopRequested]=useState(false)
- const [uncertain,setUncertain]=useState(false)
+ const [uncertain,setUncertain]=useState(false),[checking,setChecking]=useState(false)
+ const pendingTask=useRef<string|null>(null),receiptCheck=useRef<AbortController|null>(null)
  const phaseLabel=phase===null?words.working:phase==='admitted'?words.admitted:phase==='search'?words.searching:phase==='model'?words.modeling:phase==='tools'?words.tools:words.finalizing
  const [prompt,setPrompt]=useState(''),[files,setFiles]=useState<File[]>([]),[create,setCreate]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('')
  const running=useRef<AbortController|null>(null),mounted=useRef(true)
- useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;running.current?.abort()}},[])
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;running.current?.abort();receiptCheck.current?.abort()}},[])
  useEffect(()=>{
   const controller=new AbortController();let active=true
   setLoading(true)
@@ -126,21 +140,45 @@ export function AyaPowerConversation({sessionId}:{sessionId:string}){
   })()
   return()=>{active=false;window.clearTimeout(timeout);controller.abort()}
  },[sessionId,revision,words.failed])
+ async function reconcile(){
+  if(!pendingTask.current||receiptCheck.current)return
+  const taskId=pendingTask.current,controller=new AbortController()
+  receiptCheck.current=controller;setChecking(true)
+  const timer=window.setTimeout(()=>controller.abort(),8000)
+  try{
+   const state=await taskReceipt(taskId,controller.signal)
+   if(!mounted.current||controller.signal.aborted||pendingTask.current!==taskId)return
+   if(state==='worker-exited'||state==='worker-failed'||state==='worker-cancelled'){
+    pendingTask.current=null;setUncertain(false)
+    setError(state==='worker-exited'?words.workerExited:state==='worker-failed'?words.workerFailed:words.cancelled)
+    // An exited worker is not proof of answer delivery. Do not resend the
+    // original draft automatically; reload the authoritative native history.
+    if(state==='worker-exited'){setPrompt('');setFiles([]);setCreate(false);setSearch(false)}
+   }else setError(state==='occupied'?words.occupied:words.unknown)
+  }catch{if(mounted.current&&pendingTask.current===taskId)setError(words.unknown)}
+  finally{
+   window.clearTimeout(timer)
+   if(receiptCheck.current===controller)receiptCheck.current=null
+   if(mounted.current){setChecking(false);setRevision(n=>n+1)}
+  }
+ }
  async function send(){
-  if(running.current||loading||uncertain||!history?.canSubmit||!selectedModel||!prompt.trim()||size(prompt)>120000||!validFiles(files,vision)||files.length&&!history.canUpload||create&&!history.canCreate||search&&(!searchCapable||size(prompt)>2048))return
+  if(running.current||receiptCheck.current||loading||uncertain||!history?.canSubmit||!selectedModel||!prompt.trim()||size(prompt)>120000||!validFiles(files,vision)||files.length&&!history.canUpload||create&&!history.canCreate||search&&(!searchCapable||size(prompt)>2048))return
   const controller=new AbortController();running.current=controller;setBusy(true);setError('');setPhase(null);setStopRequested(false)
   const taskId=crypto.randomUUID(),submitted=prompt
+  let dispatched=false
   try{
    const encoded=await Promise.all(files.map(encode))
    controller.signal.throwIfAborted()
+   dispatched=true
    const response=await fetch(path,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal,headers:{'Content-Type':'application/json',Accept:progressType},body:JSON.stringify({sessionId,taskId,model:selectedModel,prompt:submitted,deliverFiles:create,files:encoded,...(search?{webSearch:true}:{})})})
    const result=await readTask(response,taskId,controller.signal,p=>{if(mounted.current&&!controller.signal.aborted)setPhase(p)})
    if(!obj(result)||result.ok!==true||result.taskId!==taskId||result.state!=='worker-exited'||typeof result.finalText!=='string'||!result.finalText.trim()||size(result.finalText)>256*1024)throw Error('AYA_TASK')
    if(mounted.current&&!controller.signal.aborted){setPrompt('');setFiles([]);setCreate(false);setSearch(false)}
-  }catch(e){if(mounted.current){setUncertain(true);setError(controller.signal.aborted?words.stopping:e instanceof Error&&e.message==='AYA_STATUS_429'?words.limit:e instanceof Error&&e.message==='AYA_STATUS_409'?words.conflict:words.failed)}}
+  }catch(e){if(mounted.current){if(dispatched){pendingTask.current=taskId;setUncertain(true)}setError(controller.signal.aborted?words.stopping:e instanceof Error&&e.message==='AYA_STATUS_429'?words.limit:e instanceof Error&&e.message==='AYA_STATUS_409'?words.conflict:words.failed)}}
   finally{
    if(running.current===controller)running.current=null
-   if(mounted.current){setBusy(false);setPhase(null);setRevision(n=>n+1)}
+   if(mounted.current){setBusy(false);setPhase(null);if(pendingTask.current===taskId)void reconcile();else setRevision(n=>n+1)}
   }
  }
  return <section className={css.root} data-aya-power-conversation="" dir={lang==='ar'?'rtl':undefined}>
@@ -155,6 +193,7 @@ export function AyaPowerConversation({sessionId}:{sessionId:string}){
     </details>}
    </article>)}
    {busy&&<p className={css.progress} role="status"><span aria-hidden="true"/>{stopRequested?words.stopping:phaseLabel}</p>}
+   {checking&&<p role="status">{words.stopping}</p>}
    {error&&<p role="alert">{error}</p>}
   </div>
   <AyaPublicArtifacts sessionId={sessionId} running={busy}/>
@@ -175,8 +214,8 @@ export function AyaPowerConversation({sessionId}:{sessionId:string}){
      </select>
     </label>}
     {files.some(f=>imageName(f.name))&&!vision&&<span role="status">{words.imageDenied}</span>}
-    {busy?<button type="button" disabled={stopRequested} onClick={()=>{setStopRequested(true);running.current?.abort()}}>{words.stop}</button>:<button type="submit" disabled={uncertain||loading||!history?.canSubmit||!selectedModel||!prompt.trim()||size(prompt)>120000||!validFiles(files,vision)||search&&(!searchCapable||size(prompt)>2048)}>{words.send}</button>}
-    <button type="button" disabled={busy||loading} onClick={()=>{setError('');setUncertain(false);setRevision(n=>n+1)}}>{words.retry}</button>
+    {busy?<button type="button" disabled={stopRequested} onClick={()=>{setStopRequested(true);running.current?.abort()}}>{words.stop}</button>:<button type="submit" disabled={uncertain||checking||loading||!history?.canSubmit||!selectedModel||!prompt.trim()||size(prompt)>120000||!validFiles(files,vision)||search&&(!searchCapable||size(prompt)>2048)}>{words.send}</button>}
+    <button type="button" disabled={busy||checking||loading} onClick={()=>{if(pendingTask.current){void reconcile();return}setError('');setRevision(n=>n+1)}}>{words.retry}</button>
    </div>
   </form>
  </section>
