@@ -172,7 +172,7 @@ describe('signed message allowance',()=>{
   vi.stubGlobal('fetch',vi.fn(async(url:string)=>url.includes('power-delivery')?Response.json({ok:true,artifacts:[]}):Response.json({...await history('a',[]).json(),messageRemaining:0,canSubmit:true})))
   render(<AyaPowerConversation sessionId="a"/>)
   await screen.findByText('Messages remaining: 0')
-  expect(screen.getByRole('button',{name:'Send'})).toBeDisabled()
+  expect((screen.getByRole('button',{name:'Send'}) as HTMLButtonElement).disabled).toBe(true)
   expect(screen.getByText('Message limit reached. Your plan may also have separate provider and token limits.')).toBeTruthy()
  })
 })
