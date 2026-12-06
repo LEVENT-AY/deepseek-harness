@@ -250,20 +250,46 @@ describe('AYA verified isolated attachment staging',()=>{
    worker=await world('durable')
    const name='aya-input-'+randomUUID()+'-0.txt',bytes=Buffer.from('AYA_UPLOADED_TEXT_42\n')
    const input={name,bytes,digest:createHash('sha256').update(bytes).digest('hex')}
-   const base={stateRoot,storageKey:'c'.repeat(64),scope:{projectId:'input_project',workspaceId:'input_workspace',sessionId:'input_session'},profile,authorize:async()=>true,maxToolCalls:2,...worker.transport,prompt:'Read '+name}
+   // Generate independent upload bytes outside the destination workspace.
+   const fixture=JSON.parse(docker('run','--rm','--network','none','--read-only','--user','1000:1000','--tmpfs','/tmp:rw,nosuid,nodev,size=32m,mode=1777','--env','HOME=/tmp',image,'python3','-c',[
+    'from io import BytesIO',
+    'from base64 import b64encode',
+    'from reportlab.pdfgen import canvas',
+    'from openpyxl import Workbook',
+    'import json',
+    'p=BytesIO(); c=canvas.Canvas(p); c.drawString(72,720,"AYA_UPLOADED_PDF_73"); c.save()',
+    'x=BytesIO(); w=Workbook(); w.active.append(["AYA_UPLOADED_SHEET_91",91]); w.save(x)',
+    'print(json.dumps({"pdf":b64encode(p.getvalue()).decode(),"xlsx":b64encode(x.getvalue()).decode()}))',
+   ].join('\n'))) as {pdf:string;xlsx:string}
+   const documents=(['pdf','xlsx'] as const).map((ext,i)=>{
+    const bytes=Buffer.from(fixture[ext],'base64')
+    return {name:'aya-input-'+randomUUID()+'-'+i+'.'+ext,bytes,digest:createHash('sha256').update(bytes).digest('hex')}
+   })
+   const pdf=documents[0]!,xlsx=documents[1]!
+   const base={stateRoot,storageKey:'c'.repeat(64),scope:{projectId:'input_project',workspaceId:'input_workspace',sessionId:'input_session'},profile,authorize:async()=>true,maxToolCalls:3,...worker.transport,prompt:'Read '+[name,pdf.name,xlsx.name].join(', ')}
    let calls=0
-   const readback=await executePrivateNativeHost({...base,inputs:[input],async *dispatch(body:any){
+   const readback=await executePrivateNativeHost({...base,inputs:[input,...documents],async *dispatch(body:any){
     calls++
     if(calls===1)yield* toolCallResponse('input-read','read',{file_path:root+'/'+name})
-    else {expect(body.messages.at(-1).isError).toBe(false);expect(JSON.stringify(body.messages.at(-1).content)).toContain('AYA_UPLOADED_TEXT_42');yield* textResponse('Verified uploaded text')}
+    else if(calls===2){
+      expect(body.messages.at(-1).isError).toBe(false);expect(JSON.stringify(body.messages.at(-1).content)).toContain('AYA_UPLOADED_TEXT_42')
+      const command='pdftotext -f 1 -l 1 '+pdf.name+' - && python3 -c '+JSON.stringify('from openpyxl import load_workbook; w=load_workbook("'+xlsx.name+'",read_only=True,data_only=True); print(list(w.active.values)); w.close()')
+      yield* toolCallResponse('input-documents','bash',{description:'Read staged PDF and workbook',command})
+     }else{
+      expect(body.messages.at(-1).isError).toBe(false)
+      const evidence=JSON.stringify(body.messages.at(-1).content)
+      expect(evidence).toContain('AYA_UPLOADED_PDF_73');expect(evidence).toContain('AYA_UPLOADED_SHEET_91')
+      yield* textResponse('Verified uploaded text and documents')
+     }
    }})
-   expect(calls).toBe(2)
-   expect(readback).toEqual({finalText:'Verified uploaded text'})
+   expect(calls).toBe(3)
+   expect(readback).toEqual({finalText:'Verified uploaded text and documents'})
    const output=docker('run','--rm','--network','none','--read-only','--user','1000:1000','--mount','type=volume,source='+worker.volume+',target=/data/workspace,readonly',image,'node','-e','const f=require("node:fs");process.stdout.write(f.readFileSync("/data/workspace/"+process.argv[1]).toString("hex"))',name)
    expect(output).toBe(bytes.toString('hex'))
    await expect(executePrivateNativeHost({...base,inputs:[{...input,digest:'0'.repeat(64)}],async *dispatch(){throw Error('must not dispatch')}})).rejects.toThrow('DENIED')
    await worker.cleanup();worker=undefined
    console.log('AYA_NATIVE_VERIFIED_INPUT_STAGING=PASS')
+   console.log('AYA_NATIVE_UPLOADED_PDF_XLSX_READ=PASS')
   }finally{try{await Promise.all([seed?.cleanup(),worker?.cleanup()])}finally{await rm(stateRoot,{recursive:true,force:true})}}
  },120_000)
 })
