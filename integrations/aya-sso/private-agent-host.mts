@@ -4,6 +4,7 @@
  * worker image/transport, metering, project storage key and final stop proof.
  * Only the Host stores Native JSONL events; never mount stateRoot into Docker. */
 import { mkdir, lstat, realpath } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { isAbsolute, join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
@@ -81,10 +82,36 @@ export async function mountPrivateNativeWorld(ctx,connection,projectRoot,profile
  ctx.effect(()=>ctx.llm.registerAdapter([profile.provider],new RelayOnlyAdapter(profile)))
 }
 
+/** Stage verified bytes before any agent/tool starts. Only fresh flat names
+ * in the exact isolated world, never a trusted Host filesystem path.
+ * The launcher binds these bytes to the signed receipt; this checks again. */
+function checkedInputs(inputs){
+ if(!Array.isArray(inputs)||inputs.length>4)return deny()
+ let total=0;const seen=new Set()
+ return inputs.map(x=>{
+  if(!x||typeof x.name!=='string'||!/^aya-input-[a-f0-9-]{36}-[0-3]\.(?:pdf|docx|xlsx|txt|csv|png|jpg|jpeg|webp)$/.test(x.name)||seen.has(x.name)||!hash(x.digest)||!(x.bytes instanceof Uint8Array)||x.bytes.length<1||x.bytes.length>2*1024*1024)return deny()
+  const bytes=Uint8Array.from(x.bytes);total+=bytes.length;seen.add(x.name)
+  if(total>4*1024*1024||createHash('sha256').update(bytes).digest('hex')!==x.digest)return deny()
+  return {name:x.name,bytes}
+ })
+}
+async function stageInputs(ctx,inputs,signal,authorize){
+ for(const x of inputs){
+  signal.throwIfAborted()
+  if(await authorize()!==true)return deny()
+  const path=root+'/'+x.name
+  if(await ctx.fs.lstat(path,undefined,signal)!==undefined)return deny()
+  const target=await ctx.fs.resolve(path,{signal})
+  if(ctx.fs.processPath(target)!==path)return deny()
+  const result=await ctx.fs.writeBytes(target,x.bytes,{kind:'createIfAbsent'},signal)
+  if(result.operation!=='create')return deny()
+ }
+}
+
 /** One admitted task; durable Native session resume, exact mounted tools,
  * cancellation, completed turn proof and writer drain before success.
  * The trusted supervisor removes the worker and releases the DB lease. */
-export async function executePrivateNativeHost({admin,openStream,signal,scope,storageKey,prompt,authorize,dispatch,stateRoot,helperHash,profile,maxToolCalls=16}){
+export async function executePrivateNativeHost({admin,openStream,signal,scope,storageKey,prompt,authorize,dispatch,stateRoot,helperHash,profile,maxToolCalls=16,inputs=[]}){
  if(!(signal instanceof AbortSignal)||!id(scope?.sessionId)||!id(scope?.projectId)||!id(scope?.workspaceId)||
   typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>128000||
   typeof authorize!=='function'||typeof dispatch!=='function'||!hash(helperHash)||!profile||
@@ -92,6 +119,7 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
   !Number.isSafeInteger(profile.maxOutputTokens)||profile.maxOutputTokens<1||profile.contextWindow<=profile.maxOutputTokens||
   !Array.isArray(profile.tools)||!Number.isSafeInteger(maxToolCalls)||maxToolCalls<1||maxToolCalls>256)return deny()
  const pinned=structuredClone(profile)
+ const files=checkedInputs(inputs)
  signal.throwIfAborted()
  if(await authorize()!==true)return deny()
  const projectRoot=await projectState(stateRoot,storageKey)
@@ -101,6 +129,7 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
  try{
   await connection.ready
   await mountPrivateNativeWorld(ctx,connection,projectRoot,pinned)
+  await stageInputs(ctx,files,signal,authorize)
   const router=createNativeAgentRunRouter({isAgentLoopRequest,maxRuns:1})
   ctx.tools.guard(exec=>router.guard(exec))
   ctx.on('tools/execute',(exec,next)=>router.execute(exec,next))

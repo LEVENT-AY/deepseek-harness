@@ -213,3 +213,31 @@ describe('AYA isolated Office generation and readback',()=>{
   }finally{try{await Promise.all([seed?.cleanup(),worker?.cleanup()])}finally{await rm(stateRoot,{recursive:true,force:true})}}
  },120_000)
 })
+
+describe('AYA verified isolated attachment staging',()=>{
+ it('copies exact input bytes through the Native filesystem before running tools and rejects a mismatched digest',async()=>{
+  const stateRoot=await mkdtemp(join(tmpdir(),'aya-input-state-'))
+  let seed:Awaited<ReturnType<typeof world>>|undefined,worker:Awaited<ReturnType<typeof world>>|undefined
+  try{
+   seed=await world('input-schema')
+   const profile={provider:'mock',model:'mock',contextWindow:32768,maxOutputTokens:512,tools:[...seed.ctx!.tools.getAll()].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).map(d=>({name:d.name,description:d.description,parameters:d.parameters}))}
+   await seed.cleanup();seed=undefined
+   worker=await world('durable')
+   const name='aya-input-'+randomUUID()+'-0.txt',bytes=Buffer.from('AYA_UPLOADED_TEXT_42\n')
+   const input={name,bytes,digest:createHash('sha256').update(bytes).digest('hex')}
+   const base={stateRoot,storageKey:'c'.repeat(64),scope:{projectId:'input_project',workspaceId:'input_workspace',sessionId:'input_session'},profile,authorize:async()=>true,maxToolCalls:2,...worker.transport,prompt:'Read '+name}
+   let calls=0
+   await executePrivateNativeHost({...base,inputs:[input],async *dispatch(body:any){
+    calls++
+    if(calls===1)yield* toolCallResponse('input-read','read',{file_path:root+'/'+name})
+    else {expect(body.messages.at(-1).isError).toBe(false);expect(JSON.stringify(body.messages.at(-1).content)).toContain('AYA_UPLOADED_TEXT_42');yield* textResponse('Verified uploaded text')}
+   }})
+   expect(calls).toBe(2)
+   const output=docker('run','--rm','--network','none','--read-only','--user','1000:1000','--mount','type=volume,source='+worker.volume+',target=/data/workspace,readonly',image,'node','-e','const f=require("node:fs");process.stdout.write(f.readFileSync("/data/workspace/"+process.argv[1]).toString("hex"))',name)
+   expect(output).toBe(bytes.toString('hex'))
+   await expect(executePrivateNativeHost({...base,inputs:[{...input,digest:'0'.repeat(64)}],async *dispatch(){throw Error('must not dispatch')}})).rejects.toThrow('DENIED')
+   await worker.cleanup();worker=undefined
+   console.log('AYA_NATIVE_VERIFIED_INPUT_STAGING=PASS')
+  }finally{try{await Promise.all([seed?.cleanup(),worker?.cleanup()])}finally{await rm(stateRoot,{recursive:true,force:true})}}
+ },120_000)
+})
