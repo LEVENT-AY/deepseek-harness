@@ -34,18 +34,23 @@ export function projectTrustedNativeAgentRequest(options,run,isAgentLoopRequest)
  for(const t of p.tools){if(!exact(t,['name','description','parameters'])||!validId(t.name)||t.name.length>64||names.has(t.name)||typeof t.description!=='string'||!obj(t.parameters))return deny();names.add(t.name)}
  const pending=new Set(),seen=new Set()
  let hasUser=false
- const messages=options.messages.map(m=>{
+ const lastOrdinaryUser=options.messages.findLastIndex(m=>m?.role==='user'&&m.source?.kind==='user')
+ const messages=options.messages.map((m,index)=>{
   if(!exact(m,['id','role','source','content','toolCallId','isError'])||!Object.isFrozen(m)||!obj(m.source)||!Array.isArray(m.content)||
    !['user','system','assistant','tool'].includes(m.role))return deny()
   const role=m.role
   if(role!=='tool'&&(m.toolCallId!==undefined||m.isError!==undefined||pending.size))return deny()
-  if(role==='assistant'&&(!hasUser||!exact(m.source,['kind','provider','model'])||m.source.kind!=='model'||m.source.provider!==p.provider||m.source.model!==p.model))return deny()
+  const historicalModel=role==='assistant'&&(m.source.provider!==p.provider||m.source.model!==p.model)
+  if(role==='assistant'&&(!hasUser||!exact(m.source,['kind','provider','model'])||m.source.kind!=='model'||!route(m.source.provider,m.source.model)||historicalModel&&!(run.allowHistoricalModelRoutes===true&&index<lastOrdinaryUser)))return deny()
   if(role==='system'&&(m.source.kind!=='system-prompt'))return deny()
   if(role==='tool'&&(!exact(m.source,['kind','callId'])||m.source.kind!=='tool'||m.source.callId!==m.toolCallId||!pending.delete(m.toolCallId)||
     m.isError!==undefined&&typeof m.isError!=='boolean'))return deny()
-  const runtimeContext=role==='user'&&m.source.kind==='runtime-context'
+  const switchNotice=role==='user'&&m.source.kind==='model-selection'
+  const runtimeContext=role==='user'&&(m.source.kind==='runtime-context'||switchNotice)
   if(role==='user'){
-   if(runtimeContext){
+   if(switchNotice){
+    if(run.allowHistoricalModelRoutes!==true||!hasUser||!exact(m.source,['kind','form','summary'])||m.source.form!=='notice'||typeof m.source.summary!=='string'||Buffer.byteLength(m.source.summary)>2048||m.content.length!==1||m.content[0]?.type!=='text'||typeof m.content[0].text!=='string'||Buffer.byteLength(m.content[0].text)>2048)return deny()
+   }else if(runtimeContext){
     if(!hasUser||!exact(m.source,['kind','form','sections'])||m.source.form!=='snapshot'||!Array.isArray(m.source.sections)||m.source.sections.length>16||m.source.sections.some(s=>!exact(s,['name','text'])||typeof s.name!=='string'||!validId(s.name.replaceAll(':','_'))||typeof s.text!=='string'||Buffer.byteLength(s.text)>16384)||m.content.length!==1||m.content[0]?.type!=='text')return deny()
    }else{
     if(!exact(m.source,['kind'])||m.source.kind!=='user')return deny()
@@ -61,7 +66,7 @@ export function projectTrustedNativeAgentRequest(options,run,isAgentLoopRequest)
    }
    return deny()
   })
-  return {role,content,...(runtimeContext?{runtimeContext:true}:{}),...(role==='tool'?{toolCallId:m.toolCallId,isError:m.isError===true}:{})}
+  return {role,content,...(runtimeContext?{runtimeContext:true}:{}),...(historicalModel?{modelSource:{provider:m.source.provider,model:m.source.model}}:{}),...(role==='tool'?{toolCallId:m.toolCallId,isError:m.isError===true}:{})}
  })
  if(!hasUser||pending.size||!['user','tool'].includes(messages.at(-1).role))return deny()
  options.signal?.throwIfAborted()

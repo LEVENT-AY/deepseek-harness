@@ -143,11 +143,16 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
    owned=await ctx.agents.create({sessionId:scope.sessionId,agentOptions:options,meta:{cwd:root},signal})
   }
   const agent=owned.agent
-  if(agent.session.header.cwd!==root||agent.model.current()?.provider!==pinned.provider||agent.model.current()?.model!==pinned.model||
-   agent.inbox.nextTurn.length||agent.inbox.nextStep.length)return deny()
+  if(agent.session.header.cwd!==root||agent.inbox.nextTurn.length||agent.inbox.nextStep.length)return deny()
+  signal.throwIfAborted()
+  if(await authorize()!==true)return deny()
+  // Native resume prioritizes the durable route. Record the authorized
+  // signed model through the native selection API, not a second session.
+  if(agent.model.current()?.provider!==pinned.provider||agent.model.current()?.model!==pinned.model)agent.model.select({provider:pinned.provider,model:pinned.model})
+  if(agent.model.current()?.provider!==pinned.provider||agent.model.current()?.model!==pinned.model)return deny()
   const definitions=sorted(ctx.tools.getAll(agent))
   if(definitions.map(d=>d.name).join(',')!=='bash,read,write')return deny()
-  registration=router.register({run:{scope,profile:pinned,signal,maxToolCalls},agent,definitions,authorize:async()=>authorize(),
+  registration=router.register({run:{scope,profile:pinned,signal,maxToolCalls,allowHistoricalModelRoutes:true},agent,definitions,authorize:async()=>authorize(),
    async *dispatch(_run,body,callSignal){
     for await(const chunk of dispatch(body,callSignal)){
      if(chunk.type==='finish'&&chunk.reason?.kind==='stop')terminalStop=true

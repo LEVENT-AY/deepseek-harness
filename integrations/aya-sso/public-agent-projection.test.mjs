@@ -112,3 +112,11 @@ test('preserves trusted runtime reminder separately from ordinary signed user te
   const x=options();x.messages.splice(1,0,structuredClone(o.messages[1]));mutate(x);assert.throws(()=>projectTrustedNativeAgentRequest(marked(x),run,isAgentLoopRequest),/DENIED/)
  }
 })
+
+ test('private resumed sessions retain historical model provenance and native switch notice without changing the dispatch route',()=>{
+ const o=options();o.messages[1].source.model='previous';o.messages.push({id:'m4',role:'user',source:{kind:'user'},content:[{type:'text',text:'Continue'}]},{id:'m5',role:'user',source:{kind:'model-selection',form:'notice',summary:'previous → model'},content:[{type:'text',text:'[model changed]'}]});
+ const enabled={...run,allowHistoricalModelRoutes:true};const v=projectTrustedNativeAgentRequest(marked(o),enabled,isAgentLoopRequest);
+ assert.equal(v.model,'model');assert.deepEqual(v.messages[1].modelSource,{provider:'qa',model:'previous'});assert.equal(v.messages.at(-1).runtimeContext,true);
+ assert.throws(()=>projectTrustedNativeAgentRequest(marked(o),run,isAgentLoopRequest),/DENIED/);
+ const bad=options();bad.messages[1].source.model='previous';assert.throws(()=>projectTrustedNativeAgentRequest(marked(bad),enabled,isAgentLoopRequest),/DENIED/);
+ })
