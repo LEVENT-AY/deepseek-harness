@@ -3,7 +3,8 @@
 set -euo pipefail
 [[ "${SOURCE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
 context=/tmp/aya-native-image
-mkdir -p "$context/integrations"
+mkdir -p "$context/integrations" "$context/aya-power-world"
+cp packages/ssh/ssh/src/aya-stream-bridge.mjs "$context/aya-power-world/stream-bridge.mjs"
 cp integrations/aya-sso/public-{admission,assertion,execution,session-policy,workspace-policy,project-policy,project-remote,project-resource,project-provision,project-coordinator}.mjs "$context/integrations/"
 cp integrations/aya-sso/public-profile.patch.yml "$context/integrations/"
 python3 - <<'PY'
@@ -19,6 +20,7 @@ for file in sorted((root/'packs').rglob('*.tgz')):
     deps[m['name']]='file:/opt/aya-runtime/'+str(file.relative_to(root))
 assert '@deepseek-ai/dsh' in deps
 assert '@deepseek-ai/dsh-api-session-controller' in deps
+assert '@deepseek-ai/dsh-ssh' in deps
 deps.setdefault('@deepseek-ai/node-addon-system','0.1.2')
 (root/'package.json').write_text(json.dumps({'name':'aya-native-runtime','version':'1.0.0','private':True,'dependencies':deps}))
 print('Packed dependencies:',len(deps))
@@ -45,6 +47,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=install /opt/aya-runtime/node_modules ./node_modules
 COPY --from=install /opt/aya-runtime/package*.json ./
 COPY integrations /opt/aya-sso
+COPY aya-power-world /opt/aya-runtime/aya-power-world
+RUN test -f /opt/aya-runtime/node_modules/@deepseek-ai/dsh-ssh/lib/helper.js && sha256sum /opt/aya-runtime/node_modules/@deepseek-ai/dsh-ssh/lib/helper.js > /opt/aya-runtime/aya-power-world/helper.sha256
 ENV DSH_HOME=/data/dsh DSH_TELEMETRY_DISABLED=1 AYA_HARNESS_PUBLIC_WORKSPACE_ROOT=/data/workspaces
 USER node
 WORKDIR /data/workspaces

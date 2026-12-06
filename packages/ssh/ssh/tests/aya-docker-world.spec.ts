@@ -111,7 +111,8 @@ describe('AYA Native execution world over network-none Docker',()=>{
         const router=createNativeAgentRunRouter({isAgentLoopRequest,maxRuns:1})
         ctx.tools.guard(exec=>router.guard(exec))
         ctx.on('tools/execute',(exec,next)=>router.execute(exec,next))
-        ctx.on('llm/stream',request=>router.stream(request))
+        let streamFailure:unknown
+        ctx.on('llm/stream',async function*(request){try{yield* router.stream(request)}catch(error){streamFailure=error;console.error('AYA_WORLD_SYNTHETIC_REQUEST',JSON.stringify({keys:Object.keys(request),tools:request.tools,history:request.toolHistory,roles:request.messages.map(m=>({role:m.role,source:m.source,types:m.content.map(b=>b.type)}))}));throw error}})
         const ctl=new AbortController()
         let calls=0
         const handle=router.register({
@@ -132,6 +133,7 @@ describe('AYA Native execution world over network-none Docker',()=>{
         try{
           agent.followup(createUserMessage({content:[{type:'text',text:'Create and run app '+label}],source:{kind:'user'}}))
           await agent.whenIdle()
+          if(streamFailure)throw streamFailure
           expect(calls).toBe(4)
           expect(adapter.requests).toEqual([])
           expect(agent.session.deriveMessages().at(-1)?.content).toEqual([{type:'text',text:'Finished '+label}])
