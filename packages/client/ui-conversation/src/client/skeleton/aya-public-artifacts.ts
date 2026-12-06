@@ -49,3 +49,38 @@ export async function readArtifactPreview(response: Response, file: AyaArtifact,
     reader.releaseLock()
   }
 }
+
+// Static visual projection only. Parse inside an inert template, then emit
+// only a fixed vocabulary with ZERO user-controlled attributes or styles.
+// Do not render raw HTML, script, links, forms, SVG, network URLs or CSS.
+// Arbitrary JS applications require a separate execution-origin design.
+const previewTags = new Set('main article section header footer aside nav div span p h1 h2 h3 h4 h5 h6 ul ol li dl dt dd blockquote pre code strong b em i u s small mark sub sup table caption thead tbody tfoot tr th td figure figcaption details summary br hr'.split(' '))
+const omitTags = new Set('script style template noscript iframe frame object embed link meta base img picture source audio video track svg math canvas form input button select textarea option'.split(' '))
+const escapePreview = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+export function canVisualizeArtifact(file: AyaArtifact): boolean {
+  return canPreviewArtifact(file) && /\.html?$/i.test(file.fileName)
+}
+export function staticHtmlPreview(source: string, doc: Document): string {
+  if (source.length > previewLimit) throw new Error('ARTIFACT_PREVIEW_LIMIT')
+  const template = doc.createElement('template')
+  template.innerHTML = source
+  let count = 0, length = 0
+  const bounded = (s: string) => {
+    length += s.length
+    if (length > 4 * previewLimit) throw new Error('ARTIFACT_PREVIEW_LIMIT')
+    return s
+  }
+  function visit(node: Node, depth: number): string {
+    if (++count > 4096 || depth > 48) throw new Error('ARTIFACT_PREVIEW_LIMIT')
+    if (node.nodeType === 3) return bounded(escapePreview(node.textContent ?? ''))
+    if (node.nodeType !== 1) return ''
+    const el = node as Element, tag = el.localName
+    if (el.namespaceURI !== 'http://www.w3.org/1999/xhtml' || omitTags.has(tag)) return ''
+    const children = Array.from(el.childNodes).map(child => visit(child, depth + 1)).join('')
+    if (!previewTags.has(tag)) return children
+    if (tag === 'br' || tag === 'hr') return bounded('<' + tag + '>')
+    return bounded('<' + tag + '>') + children + bounded('</' + tag + '>')
+  }
+  const html = Array.from(template.content.childNodes).map(node => visit(node, 0)).join('')
+  return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><meta name="referrer" content="no-referrer"><style>body{font:16px system-ui,sans-serif;line-height:1.5;margin:24px;color:#172033;background:#fff;overflow-wrap:anywhere}pre{white-space:pre-wrap}table{border-collapse:collapse}th,td{border:1px solid #bbb;padding:6px}blockquote{border-inline-start:3px solid #aaa;padding-inline-start:12px}details{border:1px solid #ccc;padding:8px}</style></head><body>' + html + '</body></html>'
+}

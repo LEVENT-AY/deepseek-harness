@@ -113,3 +113,26 @@ describe('bounded source preview', () => {
     expect(screen.getByRole('link', { name: 'Download: index.html' })).not.toBeNull()
   })
 })
+
+describe('static visual HTML projection', () => {
+  it('uses sandboxed fixed markup, strips active elements, attributes and network references', async () => {
+    const source = '<h1 onclick="alert(1)">Preview</h1><details><summary>More</summary><p>Text</p></details><img src="https://example.invalid/a"><script>alert(1)</script><style>body{background:url(https://example.invalid/b)}</style><a href="https://example.invalid/c">Link text</a><svg onload="alert(2)"><text>hidden</text></svg><form action="https://example.invalid/d"><input></form>'
+    const file = { id, fileName: 'index.html', byteCount: new TextEncoder().encode(source).length }
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ ok: true, artifacts: [file] })).mockResolvedValueOnce(new Response(source, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(file.byteCount) } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const view = render(<AyaPublicArtifacts sessionId="a" running={false} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Visual preview: index.html' }))
+    const frame = await screen.findByTitle('Visual preview: index.html')
+    expect(frame.getAttribute('sandbox')).toBe('')
+    expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer')
+    const html = frame.getAttribute('srcdoc')!
+    expect(html).toContain('<h1>Preview</h1>')
+    expect(html).toContain('<details><summary>More</summary><p>Text</p></details>')
+    expect(html).toContain('Link text')
+    expect(html).not.toMatch(/onclick|<script|<img|<svg|<form|https:\/\/example\.invalid/)
+    expect(html).toContain("default-src 'none'")
+    expect(screen.getByText('Static view without JavaScript or external resources')).not.toBeNull()
+    view.rerender(<AyaPublicArtifacts sessionId="b" running={false} />)
+    expect(screen.queryByTitle('Visual preview: index.html')).toBeNull()
+  })
+})

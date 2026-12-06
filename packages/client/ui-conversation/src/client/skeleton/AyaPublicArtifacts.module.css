@@ -11,3 +11,5 @@
 .preview { width: 100%; min-width: 0; }
 .preview p { margin: 8px 0 0; font-size: 12px; }
 .preview pre { margin: 4px 0; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 12px; }
+
+.frame { display: block; width: 100%; min-height: 280px; max-height: 480px; border: 1px solid currentColor; border-radius: 6px; margin-top: 8px; background: white; }

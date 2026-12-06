@@ -1,12 +1,12 @@
 /** Native transcript extension: show only real, owner-scoped published files.
  * No polling loop, no second header, no inline execution or fake output. */
 import { useEffect, useState } from 'react'
-import { artifactDownload, deliveryPath, parseAyaArtifacts, canPreviewArtifact, readArtifactPreview, type AyaArtifact } from './aya-public-artifacts.ts'
+import { artifactDownload, deliveryPath, parseAyaArtifacts, canPreviewArtifact, canVisualizeArtifact, staticHtmlPreview, readArtifactPreview, type AyaArtifact } from './aya-public-artifacts.ts'
 import css from './AyaPublicArtifacts.module.css'
 const copy = {
-  ar: { heading: 'الملفات', download: 'تنزيل', preview: 'عرض النص', close: 'إغلاق', loading: 'جارٍ تحميل الملف', unavailable: 'تعذّر عرض الملف. يمكنك محاولة تنزيله.' },
-  tr: { heading: 'Dosyalar', download: 'İndir', preview: 'Metni göster', close: 'Kapat', loading: 'Dosya yükleniyor', unavailable: 'Dosya önizlenemedi. İndirmeyi deneyebilirsiniz.' },
-  en: { heading: 'Files', download: 'Download', preview: 'View text', close: 'Close', loading: 'Loading file', unavailable: 'Preview unavailable. You can try downloading the file.' },
+  ar: { heading: 'الملفات', download: 'تنزيل', preview: 'عرض النص', visual: 'معاينة مرئية', limited: 'عرض ثابت بدون JavaScript أو الموارد الخارجية', close: 'إغلاق', loading: 'جارٍ تحميل الملف', unavailable: 'تعذّر عرض الملف. يمكنك محاولة تنزيله.' },
+  tr: { heading: 'Dosyalar', download: 'İndir', preview: 'Metni göster', visual: 'Görsel önizleme', limited: 'JavaScript ve dış kaynaklar olmadan statik görünüm', close: 'Kapat', loading: 'Dosya yükleniyor', unavailable: 'Dosya önizlenemedi. İndirmeyi deneyebilirsiniz.' },
+  en: { heading: 'Files', download: 'Download', preview: 'View text', visual: 'Visual preview', limited: 'Static view without JavaScript or external resources', close: 'Close', loading: 'Loading file', unavailable: 'Preview unavailable. You can try downloading the file.' },
 }
 async function readBoundedJson(response: Response): Promise<unknown> {
   if (!response.headers.get('content-type')?.toLowerCase().startsWith('application/json') || !response.body) throw new Error('ARTIFACT_RESPONSE')
@@ -76,8 +76,8 @@ export function AyaPublicArtifacts({ sessionId, running }: { sessionId: string; 
 /** Unmount on session/turn/focus invalidation: abort the old fetch and never
  * display another session's text, even if a transport ignores cancellation. */
 function ArtifactRow({ file, words }: { file: AyaArtifact; words: typeof copy.en }) {
-  const [open, setOpen] = useState(false)
-  const [result, setResult] = useState<{ kind: 'ready'; text: string } | { kind: 'error' } | null>(null)
+  const [open, setOpen] = useState<'source' | 'visual' | null>(null)
+  const [result, setResult] = useState<{ kind: 'ready'; text: string; html?: string } | { kind: 'error' } | null>(null)
   useEffect(() => {
     if (!open) return
     const controller = new AbortController()
@@ -87,7 +87,8 @@ function ArtifactRow({ file, words }: { file: AyaArtifact; words: typeof copy.en
       try {
         const response = await fetch(artifactDownload(file.id), { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal })
         const text = await readArtifactPreview(response, file, controller.signal)
-        if (active && !controller.signal.aborted) setResult({ kind: 'ready', text })
+        const html = open === 'visual' ? staticHtmlPreview(text, document) : undefined
+        if (active && !controller.signal.aborted) setResult({ kind: 'ready', text, html })
       } catch {
         if (active && !controller.signal.aborted) setResult({ kind: 'error' })
       } finally {
@@ -96,17 +97,21 @@ function ArtifactRow({ file, words }: { file: AyaArtifact; words: typeof copy.en
     })()
     return () => { active = false; controller.abort(); window.clearTimeout(timeout) }
   }, [open, file])
-  function toggle() { setResult(null); setOpen(value => !value) }
+  function toggle(mode: 'source' | 'visual') { setResult(null); setOpen(value => value === mode ? null : mode) }
   return (
     <div className={css.file}>
       <span dir="auto" className={css.name}>{file.fileName}</span>
       <div className={css.actions}>
         <span className={css.action}>{Math.ceil(file.byteCount / 1024)} KB</span>
-        {canPreviewArtifact(file) && <button type="button" className={css.control} aria-expanded={open} aria-label={(open ? words.close : words.preview) + ': ' + file.fileName} onClick={toggle}>{open ? words.close : words.preview}</button>}
+        {canPreviewArtifact(file) && <button type="button" className={css.control} aria-expanded={open === 'source'} aria-label={(open === 'source' ? words.close : words.preview) + ': ' + file.fileName} onClick={() => toggle('source')}>{open === 'source' ? words.close : words.preview}</button>}
+        {canVisualizeArtifact(file) && <button type="button" className={css.control} aria-expanded={open === 'visual'} aria-label={(open === 'visual' ? words.close : words.visual) + ': ' + file.fileName} onClick={() => toggle('visual')}>{open === 'visual' ? words.close : words.visual}</button>}
         <a className={css.control} href={artifactDownload(file.id)} download={file.fileName} aria-label={words.download + ': ' + file.fileName}>{words.download}</a>
       </div>
       {open && <div className={css.preview}>
-        {result?.kind === 'ready' ? <pre dir="auto" tabIndex={0}>{result.text}</pre> : <p role="status">{result?.kind === 'error' ? words.unavailable : words.loading}</p>}
+        {result?.kind === 'ready' ? (open === 'visual' && result.html !== undefined ? <>
+          <p>{words.limited}</p>
+          <iframe className={css.frame} title={words.visual + ': ' + file.fileName} sandbox="" referrerPolicy="no-referrer" srcDoc={result.html} />
+        </> : <pre dir="auto" tabIndex={0}>{result.text}</pre>) : <p role="status">{result?.kind === 'error' ? words.unavailable : words.loading}</p>}
       </div>}
     </div>
   )
