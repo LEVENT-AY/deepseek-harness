@@ -140,3 +140,29 @@ describe('AYA metered search',()=>{
   expect(screen.queryByText('Fake')).toBeNull()
  })
 })
+
+describe('truthful task progress transport',()=>{
+ it('shows actual phase before settled final then reloads the canonical transcript',async()=>{
+  let sent=false,ctl:ReadableStreamDefaultController<Uint8Array>|undefined,taskId=''
+  const encoder=new TextEncoder()
+  const fetcher=vi.fn(async(url:string,opts:RequestInit)=>{
+   if(url.includes('power-delivery'))return Response.json({ok:true,artifacts:[]})
+   if(opts.method==='POST'){
+    taskId=JSON.parse(String(opts.body)).taskId
+    expect(new Headers(opts.headers).get('accept')).toBe('application/x-ndjson')
+    return new Response(new ReadableStream<Uint8Array>({start(c){ctl=c;c.enqueue(encoder.encode(JSON.stringify({type:'progress',taskId,phase:'model'})+'\n'))}}),{headers:{'content-type':'application/x-ndjson'}})
+   }
+   return history('a',sent?[{role:'user',text:'Question'},{role:'assistant',text:'Settled answer'}]:[])
+  })
+  vi.stubGlobal('fetch',fetcher)
+  render(<AyaPowerConversation sessionId="a"/>)
+  await screen.findByText('Start a conversation')
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'Question'}})
+  fireEvent.click(screen.getByRole('button',{name:'Send'}))
+  await screen.findByText('Generating response…')
+  expect(screen.queryByText('Settled answer')).toBeNull()
+  await act(async()=>{sent=true;ctl!.enqueue(encoder.encode(JSON.stringify({type:'final',ok:true,taskId,state:'worker-exited',finalText:'Settled answer'})+'\n'));ctl!.close()})
+  await screen.findByText('Settled answer')
+  expect(screen.getAllByText('Settled answer')).toHaveLength(1)
+ })
+})

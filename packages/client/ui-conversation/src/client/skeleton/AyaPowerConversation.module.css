@@ -23,3 +23,9 @@
 .sources summary { cursor: pointer; }
 .sources ul { padding-inline-start: 1.25rem; margin-block: .4rem; }
 .sources a { text-decoration: underline; }
+
+.progress { display:flex; align-items:center; gap:9px; font-size:13px; }
+.progress span { width:14px; height:14px; border:2px solid #a78bfa; border-inline-end-color:transparent; border-radius:50%; animation:aya-spin .85s linear infinite; }
+@keyframes aya-spin { to { transform:rotate(360deg); } }
+@media(prefers-reduced-motion:reduce){.progress span{animation:none}}
+@media(max-width:480px){.root{width:calc(100% - 16px);margin-block:8px;gap:10px}.composer{bottom:env(safe-area-inset-bottom,0px);padding:9px}.controls button,.controls label{min-height:36px;box-sizing:border-box}.user{max-width:92%!important}}
