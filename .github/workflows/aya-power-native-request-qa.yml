@@ -66,7 +66,7 @@ jobs:
           set -euo pipefail
           # This is only a CI fixture layer; never build or publish the AYA release here.
           packages="$(sed -n 's/.*apt-get install -y --no-install-recommends ca-certificates curl git \(.*\) && rm -rf.*/\1/p' integrations/aya-sso/package-native-image.sh)"
-          test "$packages" = 'python3 python3-docx python3-openpyxl python3-reportlab poppler-utils python3-pil python3-arabic-reshaper python3-bidi fonts-hosny-amiri'
+          test "$packages" = 'python3 python3-docx python3-openpyxl python3-reportlab poppler-utils python3-pil python3-arabic-reshaper python3-bidi python3-six fonts-hosny-amiri'
           printf 'FROM node:24-bookworm\nRUN apt-get update && apt-get install -y --no-install-recommends %s && rm -rf /var/lib/apt/lists/*\n' "$packages" | docker build -t aya-office-source-qa:local -
       - run: pnpm exec vitest run packages/ssh/ssh/tests/aya-docker-world.spec.ts
         env:

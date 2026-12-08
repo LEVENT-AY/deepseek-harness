@@ -45,7 +45,7 @@ COPY package.json ./
 RUN npm install --no-audit --no-fund --loglevel=warn && node node_modules/@deepseek-ai/dsh/lib/bin.js --version && npm cache clean --force
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
 WORKDIR /opt/aya-runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-docx python3-openpyxl python3-reportlab poppler-utils python3-pil python3-arabic-reshaper python3-bidi fonts-hosny-amiri && rm -rf /var/lib/apt/lists/* && mkdir -p /data/dsh /data/workspaces && chown -R node:node /data
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-docx python3-openpyxl python3-reportlab poppler-utils python3-pil python3-arabic-reshaper python3-bidi python3-six fonts-hosny-amiri && rm -rf /var/lib/apt/lists/* && mkdir -p /data/dsh /data/workspaces && chown -R node:node /data
 COPY --from=install /opt/aya-runtime/node_modules ./node_modules
 COPY --from=install /opt/aya-runtime/package*.json ./
 COPY integrations /opt/aya-sso
