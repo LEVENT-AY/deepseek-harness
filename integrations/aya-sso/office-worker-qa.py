@@ -36,4 +36,29 @@ assert marker in result.stdout.decode("utf-8")
 assert (root / "notes.txt").read_text(encoding="utf-8") == marker
 for name in ("report.docx", "report.xlsx", "report.pdf", "notes.txt"):
     assert 0 < (root / name).stat().st_size <= 2 * 1024 * 1024
+from PIL import Image
+from zipfile import ZipFile
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+import arabic_reshaper
+from bidi.algorithm import get_display
+font = next(Path('/usr/share/fonts/truetype').rglob('Amiri-Regular.ttf'))
+pdfmetrics.registerFont(TTFont('AyaAmiri', str(font)))
+arabic = chr(0x0645)+chr(0x0631)+chr(0x062d)+chr(0x0628)+chr(0x0627)
+shaped = get_display(arabic_reshaper.reshape(arabic))
+assert shaped and shaped != arabic
+c = canvas.Canvas(str(root / 'arabic.pdf'))
+c.setFont('AyaAmiri', 16)
+c.drawRightString(500, 720, shaped)
+c.save()
+assert b'/FontFile2' in (root / 'arabic.pdf').read_bytes()
+Image.new('RGB', (32, 32)).save(root / 'image.png')
+with Image.open(root / 'image.png') as im:
+    assert im.size == (32, 32)
+with ZipFile(root / 'bundle.zip', 'w') as z:
+    for name in ('report.pdf', 'arabic.pdf', 'report.docx', 'report.xlsx', 'image.png'):
+        z.write(root / name, name)
+with ZipFile(root / 'bundle.zip') as z:
+    assert z.testzip() is None and len(z.namelist()) == 5
+print('AYA_OFFLINE_ARABIC_AND_ARCHIVE_PASS')
 print(marker)

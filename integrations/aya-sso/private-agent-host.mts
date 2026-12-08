@@ -65,7 +65,7 @@ export async function mountPrivateNativeWorld(ctx,connection,projectRoot,profile
  await ctx.plugin(LlmRuntime)
  await ctx.plugin(SessionStore)
  await ctx.plugin(SessionProjectionRegistry)
- await ctx.plugin(SystemPrompt)
+ await ctx.plugin(SystemPrompt,{personaSuffix:"The isolated workspace provides Node.js, Python 3, python-docx, openpyxl, ReportLab, Pillow, Arabic shaping libraries and an Amiri font. Prefer the installed runtime and libraries over installing a new environment. Internet research is handled separately from code execution. Keep generated documents, datasets and verbose logs in workspace files; inspect targeted excerpts and use concise tool output rather than repeatedly printing complete files. Preserve full artifacts and use the requested delivery mechanism."})
  await ctx.plugin(Tools)
  await ctx.plugin(NativeToolRegistry)
  await ctx.plugin(AgentRegistry)
