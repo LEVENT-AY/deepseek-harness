@@ -164,7 +164,7 @@ describe('AYA durable private Native Host over replacement Docker workers',()=>{
    const base={stateRoot,storageKey:'a'.repeat(64),scope,profile,authorize:async()=>true,maxToolCalls:3}
    first=await world('durable')
    let calls=0
-   const initial=await executePrivateNativeHost({...base,...first.transport,prompt:'Create durable file',async *dispatch(body:any){
+   const initial=await executePrivateNativeHost({downloadPackage:undefined,runId:randomUUID(),...base,...first.transport,prompt:'Create durable file',async *dispatch(body:any){
     calls++
     if(calls===1)yield* toolCallResponse('durable-write','write',{file_path:root+'/persist.txt',content:'DURABLE_NATIVE_DATA'})
     else {expect(body.messages.at(-1).isError).toBe(false);yield* textResponse('First turn complete')}
@@ -175,7 +175,7 @@ describe('AYA durable private Native Host over replacement Docker workers',()=>{
    await first.cleanup(true);first=undefined
    second=await world('durable',retainedVolume)
    calls=0
-   const resumed=await executePrivateNativeHost({...base,...second.transport,prompt:'Read my durable file',async *dispatch(body:any){
+   const resumed=await executePrivateNativeHost({downloadPackage:undefined,runId:randomUUID(),...base,...second.transport,prompt:'Read my durable file',async *dispatch(body:any){
     calls++
     expect(body.messages.some((m:any)=>m.role==='assistant'&&m.content.some((b:any)=>b.text==='First turn complete'))).toBe(true)
     expect(body.messages.filter((m:any)=>m.role==='user'&&!m.runtimeContext).map((m:any)=>m.content[0].text)).toEqual(['Create durable file','Read my durable file'])
@@ -194,7 +194,7 @@ describe('AYA durable private Native Host over replacement Docker workers',()=>{
    second=await world('durable',retainedVolume)
    const switchedProfile={...profile,model:'mock-alternate'}
    calls=0
-   const switched=await executePrivateNativeHost({...base,profile:switchedProfile,...second.transport,prompt:'Continue with the alternate model',async *dispatch(body:any){
+   const switched=await executePrivateNativeHost({downloadPackage:undefined,runId:randomUUID(),...base,profile:switchedProfile,...second.transport,prompt:'Continue with the alternate model',async *dispatch(body:any){
     calls++
     expect(body.provider).toBe(switchedProfile.provider)
     expect(body.model).toBe(switchedProfile.model)
@@ -227,7 +227,7 @@ describe('AYA isolated Office generation and readback',()=>{
    worker=await world('durable')
    const script=readFileSync(resolve(source,'integrations/aya-sso/office-worker-qa.py'),'utf8')
    let calls=0
-   const generated=await executePrivateNativeHost({stateRoot,storageKey:'b'.repeat(64),scope:{projectId:'office_project',workspaceId:'office_workspace',sessionId:'office_session'},profile,authorize:async()=>true,maxToolCalls:3,...worker.transport,prompt:'Create and verify sample Word Excel PDF and text reports',async *dispatch(body:any){
+   const generated=await executePrivateNativeHost({downloadPackage:undefined,runId:randomUUID(),stateRoot,storageKey:'b'.repeat(64),scope:{projectId:'office_project',workspaceId:'office_workspace',sessionId:'office_session'},profile,authorize:async()=>true,maxToolCalls:3,...worker.transport,prompt:'Create and verify sample Word Excel PDF and text reports',async *dispatch(body:any){
     calls++
     if(calls===1)yield* toolCallResponse('office-write','write',{file_path:root+'/office_qa.py',content:script})
     else if(calls===2){expect(body.messages.at(-1).isError).toBe(false);yield* toolCallResponse('office-run','bash',{description:'Generate and read four Office fixtures',command:'python3 office_qa.py'})}
@@ -252,7 +252,7 @@ describe('AYA model-free native context compaction',()=>{
    worker=await world('durable')
    let calls=0
    const scope={projectId:'prune_project',workspaceId:'prune_workspace',sessionId:'prune_session'}
-   const result=await executePrivateNativeHost({stateRoot,storageKey:'f'.repeat(64),scope,profile,authorize:async()=>true,maxToolCalls:2,...worker.transport,prompt:'Keep my original prompt',async *dispatch(body:any){
+   const result=await executePrivateNativeHost({downloadPackage:undefined,runId:randomUUID(),stateRoot,storageKey:'f'.repeat(64),scope,profile,authorize:async()=>true,maxToolCalls:2,...worker.transport,prompt:'Keep my original prompt',async *dispatch(body:any){
     calls++
     if(calls===1)yield* toolCallResponse('prune-output','bash',{description:'Generate long diagnostic output',command:'python3 -c \'print("HEAD"+"A"*7000+"TAIL")\''})
     else {
@@ -357,7 +357,7 @@ describe('AYA verified isolated attachment staging',()=>{
    const pdf=documents[0]!,xlsx=documents[1]!
    const base={stateRoot,storageKey:'c'.repeat(64),scope:{projectId:'input_project',workspaceId:'input_workspace',sessionId:'input_session'},profile,authorize:async()=>true,maxToolCalls:3,...worker.transport,prompt:'Read '+[name,pdf.name,xlsx.name].join(', ')}
    let calls=0
-   const readback=await executePrivateNativeHost({...base,inputs:[input,...documents],async *dispatch(body:any){
+   const readback=await executePrivateNativeHost({downloadPackage:undefined,runId:randomUUID(),...base,inputs:[input,...documents],async *dispatch(body:any){
     calls++
     if(calls===1)yield* toolCallResponse('input-read','read',{file_path:root+'/'+name})
     else if(calls===2){
@@ -375,7 +375,7 @@ describe('AYA verified isolated attachment staging',()=>{
    expect(readback).toEqual({finalText:'Verified uploaded text and documents'})
    const output=docker('run','--rm','--network','none','--read-only','--user','1000:1000','--mount','type=volume,source='+worker.volume+',target=/data/workspace,readonly',image,'node','-e','const f=require("node:fs");process.stdout.write(f.readFileSync("/data/workspace/"+process.argv[1]).toString("hex"))',name)
    expect(output).toBe(bytes.toString('hex'))
-   await expect(executePrivateNativeHost({...base,inputs:[{...input,digest:'0'.repeat(64)}],async *dispatch(){throw Error('must not dispatch')}})).rejects.toThrow('DENIED')
+   await expect(executePrivateNativeHost({downloadPackage:undefined,runId:randomUUID(),...base,inputs:[{...input,digest:'0'.repeat(64)}],async *dispatch(){throw Error('must not dispatch')}})).rejects.toThrow('DENIED')
    await worker.cleanup();worker=undefined
    console.log('AYA_NATIVE_VERIFIED_INPUT_STAGING=PASS')
    console.log('AYA_NATIVE_UPLOADED_PDF_XLSX_READ=PASS')
@@ -395,9 +395,9 @@ describe('AYA verified isolated attachment staging',()=>{
   const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64')
   const input={name:'aya-input-'+randomUUID()+'-0.png',bytes,digest:createHash('sha256').update(bytes).digest('hex')}
   const base={stateRoot,storageKey:'e'.repeat(64),scope:{projectId:'vision_project',workspaceId:'vision_workspace',sessionId:'vision_session'},profile,authorize:async()=>true,maxToolCalls:2,...worker.transport,prompt:'Describe this image'}
-  await expect(executePrivateNativeHost({...base,profile:{...profile,vision:false},inputs:[input],async *dispatch(){throw Error('must not dispatch')}})).rejects.toThrow('DENIED')
+  await expect(executePrivateNativeHost({downloadPackage:undefined,runId:randomUUID(),...base,profile:{...profile,vision:false},inputs:[input],async *dispatch(){throw Error('must not dispatch')}})).rejects.toThrow('DENIED')
   let calls=0
-  const result=await executePrivateNativeHost({...base,inputs:[input],async *dispatch(body:any){calls++;const ordinary=body.messages.find((m:any)=>m.role==='user'&&!m.runtimeContext);expect(ordinary.content[0].text).toBe('Describe this image');expect(ordinary.content[1].type).toBe('image');expect(ordinary.content[1].mediaType).toMatch(/^image\/(png|jpeg|webp)$/);expect(Buffer.from(ordinary.content[1].data,'base64').length).toBeGreaterThan(0);yield* textResponse('Visual fixture complete')}})
+  const result=await executePrivateNativeHost({downloadPackage:undefined,runId:randomUUID(),...base,inputs:[input],async *dispatch(body:any){calls++;const ordinary=body.messages.find((m:any)=>m.role==='user'&&!m.runtimeContext);expect(ordinary.content[0].text).toBe('Describe this image');expect(ordinary.content[1].type).toBe('image');expect(ordinary.content[1].mediaType).toMatch(/^image\/(png|jpeg|webp)$/);expect(Buffer.from(ordinary.content[1].data,'base64').length).toBeGreaterThan(0);yield* textResponse('Visual fixture complete')}})
   expect(calls).toBe(1);expect(result.finalText).toBe('Visual fixture complete')
   console.log('AYA_NATIVE_VISUAL_ADMISSION=PASS')
   await worker.cleanup();worker=undefined
