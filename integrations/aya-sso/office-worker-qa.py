@@ -42,7 +42,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 import arabic_reshaper
 from bidi.algorithm import get_display
-font = next(Path('/usr/share/fonts/truetype').rglob('Amiri-Regular.ttf'))
+font = next(Path('/usr/share/fonts').rglob('Amiri-Regular.ttf'))
 pdfmetrics.registerFont(TTFont('AyaAmiri', str(font)))
 arabic = chr(0x0645)+chr(0x0631)+chr(0x062d)+chr(0x0628)+chr(0x0627)
 shaped = get_display(arabic_reshaper.reshape(arabic))
