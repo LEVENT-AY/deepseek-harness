@@ -275,6 +275,59 @@ describe('AYA model-free native context compaction',()=>{
  },120_000)
 })
 
+describe('AYA trusted package gateway tool staging',()=>{
+ it('uses the pinned native tool and writes exact downloaded bytes only to the project',async()=>{
+  const stateRoot=await mkdtemp(join(tmpdir(),'aya-package-state-'))
+  let seed:Awaited<ReturnType<typeof world>>|undefined,worker:Awaited<ReturnType<typeof world>>|undefined
+  try{
+   seed=await world('package-schema')
+   const tools=[...seed.ctx!.tools.getAll()].map(d=>({name:d.name,description:d.description,parameters:d.parameters}))
+   tools.push({
+    name:'download_package',
+    description:'Download a version-pinned public npm archive or PyPI wheel into the isolated project using the authorized metered registry gateway. Install locally without network access.',
+    parameters:{type:'object',properties:{
+     registry:{type:'string',enum:['npm','pypi'],description:'Public package registry.'},
+     name:{type:'string',description:'Exact package name.'},
+     version:{type:'string',description:'Exact published version, not a range or tag.'},
+     filename:{type:'string',description:'Optional exact PyPI wheel filename; omit for a universal wheel.'},
+    },required:['registry','name','version']}
+   })
+   tools.sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)
+   const profile={provider:'mock',model:'mock',contextWindow:32768,maxOutputTokens:512,packageDownload:true,tools}
+   await seed.cleanup();seed=undefined
+   worker=await world('durable')
+   const bytes=Buffer.from('AYA_PACKAGE_GATEWAY_FIXTURE')
+   const digest=createHash('sha256').update(bytes).digest('hex')
+   let calls=0,downloads=0
+   const result=await executePrivateNativeHost({stateRoot,storageKey:'d'.repeat(64),scope:{projectId:'package_project',workspaceId:'package_workspace',sessionId:'package_session'},profile,runId:randomUUID(),authorize:async()=>true,maxToolCalls:3,...worker.transport,prompt:'Download the exact package',async downloadPackage(args:any,callId:string,signal:AbortSignal){
+    signal.throwIfAborted();downloads++
+    expect(args).toEqual({registry:'npm',name:'fixture',version:'1.0.0'})
+    expect(callId).toBe('package-fetch')
+    return {filename:'fixture-1.0.0.tgz',bytes,digest}
+   },async *dispatch(body:any){
+    calls++
+    if(calls===1)yield* toolCallResponse('package-fetch','download_package',{registry:'npm',name:'fixture',version:'1.0.0'})
+    else if(calls===2){
+     expect(body.messages.at(-1).isError).toBe(false)
+     const raw=body.messages.at(-1).content[0].text
+     const receipt=JSON.parse(raw)
+     expect(receipt.sha256).toBe(digest)
+     expect(receipt.bytes).toBe(bytes.length)
+     expect(receipt.path).toMatch(/^\/data\/workspace\/aya-package-[a-f0-9]{32}\/fixture-1\.0\.0\.tgz$/)
+     yield* toolCallResponse('package-verify','bash',{description:'Verify staged archive integrity',command:'sha256sum '+receipt.path})
+    }else{
+     expect(body.messages.at(-1).isError).toBe(false)
+     expect(JSON.stringify(body.messages.at(-1).content)).toContain(digest)
+     yield* textResponse('Package staged')
+    }
+   }})
+   expect(calls).toBe(3);expect(downloads).toBe(1)
+   expect(result).toEqual({finalText:'Package staged'})
+   console.log('AYA_NATIVE_PACKAGE_STAGE=PASS')
+  }finally{try{await Promise.all([seed?.cleanup(),worker?.cleanup()])}finally{await rm(stateRoot,{recursive:true,force:true})}}
+ },120_000)
+})
+
 describe('AYA verified isolated attachment staging',()=>{
  it('copies exact input bytes through the Native filesystem before running tools and rejects a mismatched digest',async()=>{
   const stateRoot=await mkdtemp(join(tmpdir(),'aya-input-state-'))

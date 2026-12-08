@@ -109,7 +109,7 @@ export async function mountPrivateNativeWorld(ctx,connection,projectRoot,profile
     if(Object.keys(args).some(k=>!['registry','name','version','filename'].includes(k)))return deny()
     exec.signal.throwIfAborted()
     const file=await downloadPackage(args,exec.callId,exec.signal)
-    if(!file||typeof file.filename!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.+-]{0,199}\\.(?:whl|tgz)$/.test(file.filename)||file.filename.includes('..')||!hash(file.digest)||!(file.bytes instanceof Uint8Array)||file.bytes.length<1||file.bytes.length>8*1024*1024||createHash('sha256').update(file.bytes).digest('hex')!==file.digest)return deny()
+    if(!file||typeof file.filename!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.+-]{0,199}\.(?:whl|tgz)$/.test(file.filename)||file.filename.includes('..')||!hash(file.digest)||!(file.bytes instanceof Uint8Array)||file.bytes.length<1||file.bytes.length>8*1024*1024||createHash('sha256').update(file.bytes).digest('hex')!==file.digest)return deny()
     const directory=root+'/aya-package-'+createHash('sha256').update(JSON.stringify([runId,exec.callId])).digest('hex').slice(0,32)
     const path=directory+'/'+file.filename
     const handle=ctx.subprocess.spawn({argv:['/bin/mkdir','--',directory],cwd:root,signal:exec.signal,stdio:{stdin:'ignore',stdout:{maxBytes:512},stderr:{maxBytes:512}},graceMs:500})
