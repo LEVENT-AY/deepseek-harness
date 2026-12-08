@@ -10,8 +10,10 @@ import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import SessionStore, { Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import Tools from '@deepseek-ai/dsh-tools'
+import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -61,10 +63,12 @@ class RelayOnlyAdapter extends LlmAdapter {
 
 /** Mount precisely the trusted tool profile and the actual upstream services.
  * No shell or filesystem provider local to the Host. No direct model route. */
-export async function mountPrivateNativeWorld(ctx,connection,projectRoot,profile){
+export async function mountPrivateNativeWorld(ctx,connection,projectRoot,profile,downloadPackage,runId){
  await ctx.plugin(LlmRuntime)
  await ctx.plugin(SessionStore)
  await ctx.plugin(SessionProjectionRegistry)
+ await ctx.plugin(TokenMeter)
+ await ctx.plugin(ToolResultPruner,{thresholdChars:4096,headChars:2048,tailChars:1024})
  await ctx.plugin(SandboxPolicyService,{mode:'workspace-write',workspaceRoot:root})
  ctx.provide('ssh',connection)
  await ctx.plugin(SshFileSystem)
@@ -89,9 +93,55 @@ export async function mountPrivateNativeWorld(ctx,connection,projectRoot,profile
  await ctx.plugin(ShellEnvRegistry,{dshHome:'/data/dsh'})
  await ctx.plugin(ToolFs,{read:true,write:true,edit:false,applyPatch:false,readImage:false})
  await ctx.plugin(ToolBash,{enableRunInBackground:false,promoteOnTimeout:false})
+ if(profile.packageDownload===true){
+  if(typeof downloadPackage!=='function'||!id(runId))return deny()
+  ctx.tools.register(defineTool({
+   name:'download_package',
+   description:'Download a version-pinned public npm archive or PyPI wheel into the isolated project using the authorized metered registry gateway. Install locally without network access.',
+   parameters:{
+    registry:{type:'string',enum:['npm','pypi'],required:true,description:'Public package registry.'},
+    name:{type:'string',required:true,description:'Exact package name.'},
+    version:{type:'string',required:true,description:'Exact published version, not a range or tag.'},
+    filename:{type:'string',description:'Optional exact PyPI wheel filename; omit for a universal wheel.'},
+   },
+   output:{schema:{type:'object',additionalProperties:false,properties:{path:{type:'string',required:true},sha256:{type:'string',required:true},bytes:{type:'integer',required:true}}},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
+   async execute(args,exec){
+    if(Object.keys(args).some(k=>!['registry','name','version','filename'].includes(k)))return deny()
+    exec.signal.throwIfAborted()
+    const file=await downloadPackage(args,exec.callId,exec.signal)
+    if(!file||typeof file.filename!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.+-]{0,199}\\.(?:whl|tgz)$/.test(file.filename)||file.filename.includes('..')||!hash(file.digest)||!(file.bytes instanceof Uint8Array)||file.bytes.length<1||file.bytes.length>8*1024*1024||createHash('sha256').update(file.bytes).digest('hex')!==file.digest)return deny()
+    const directory=root+'/aya-package-'+createHash('sha256').update(JSON.stringify([runId,exec.callId])).digest('hex').slice(0,32)
+    const path=directory+'/'+file.filename
+    const handle=ctx.subprocess.spawn({argv:['/bin/mkdir','--',directory],cwd:root,signal:exec.signal,stdio:{stdin:'ignore',stdout:{maxBytes:512},stderr:{maxBytes:512}},graceMs:500})
+    if((await handle.done).exitCode!==0||!await handle.waitForExit())return deny()
+    exec.signal.throwIfAborted()
+    if(await ctx.fs.lstat(path,undefined,exec.signal)!==undefined)return deny()
+    const target=await ctx.fs.resolve(path,{signal:exec.signal})
+    if(ctx.fs.processPath(target)!==path)return deny()
+    if((await ctx.fs.writeBytes(target,file.bytes,{kind:'createIfAbsent'},exec.signal)).operation!=='create')return deny()
+    return {path,sha256:file.digest,bytes:file.bytes.length}
+   }
+  }))
+ }
  await ctx.plugin(Jsonl,{root:projectRoot,compression:'none'})
  if(profile.vision===true)await ctx.plugin(LocalAttachmentStore,{dshHome:join(projectRoot,'vision'),maxImageBytes:2*1024*1024,maxImagesPerMessage:4,maxMessageImageBytes:4*1024*1024,maxImagePixels:16_000_000,maxImageDimension:4096,normalizedImageMaxPixels:1024*1024,normalizedImageMaxDimension:1536,normalizedImageMaxBytes:384*1024,imageCompressionConcurrency:1})
  await ctx.plugin(AgentLoop,{agents:[]})
+ // Reuse upstream replay-safe, model-free pruning. Original events remain
+ // durable; no user messages, tool-call IDs or model routes are rewritten.
+ ctx.on('agent/pre-step',async({agent,signal},next)=>{
+  signal.throwIfAborted()
+  const budget=Math.max(1,profile.contextWindow-profile.maxOutputTokens)
+  let bytes=0
+  for(const seq of agent.session.surface.nodes){
+   const event=agent.session.eventAt(seq)
+   if(!event)continue
+   const message=agent.session.deriveEventMessage(event)
+   if(message?.content)bytes+=Buffer.byteLength(JSON.stringify(message.content))+128
+  }
+  if(bytes>budget*0.6)ctx.toolResultPruner.pruneSession(agent.session)
+  signal.throwIfAborted()
+  return next()
+ })
  ctx.effect(()=>ctx.llm.registerAdapter([profile.provider],new RelayOnlyAdapter(profile)))
 }
 
@@ -124,7 +174,7 @@ async function stageInputs(ctx,inputs,signal,authorize){
 /** One admitted task; durable Native session resume, exact mounted tools,
  * cancellation, completed turn proof and writer drain before success.
  * The trusted supervisor removes the worker and releases the DB lease. */
-export async function executePrivateNativeHost({admin,openStream,signal,scope,storageKey,prompt,authorize,dispatch,stateRoot,helperHash,profile,maxToolCalls=16,inputs=Array()}){
+export async function executePrivateNativeHost({admin,openStream,signal,scope,storageKey,prompt,authorize,dispatch,stateRoot,helperHash,profile,maxToolCalls=16,inputs=Array(),downloadPackage,runId}){
  if(!(signal instanceof AbortSignal)||!id(scope?.sessionId)||!id(scope?.projectId)||!id(scope?.workspaceId)||
   typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>128000||
   typeof authorize!=='function'||typeof dispatch!=='function'||!hash(helperHash)||!profile||
@@ -142,7 +192,7 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
  let owned,registration,abort,streamError,terminalStop=false
  try{
   await connection.ready
-  await mountPrivateNativeWorld(ctx,connection,projectRoot,pinned)
+  await mountPrivateNativeWorld(ctx,connection,projectRoot,pinned,downloadPackage,runId)
   const imageParts=[],documentFiles=[]
   for(const file of files){
    const ext=file.name.split('.').at(-1)
@@ -177,7 +227,7 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
   if(agent.model.current()?.provider!==pinned.provider||agent.model.current()?.model!==pinned.model)agent.model.select({provider:pinned.provider,model:pinned.model})
   if(agent.model.current()?.provider!==pinned.provider||agent.model.current()?.model!==pinned.model)return deny()
   const definitions=sorted(ctx.tools.getAll(agent))
-  if(definitions.map(d=>d.name).join(',')!=='bash,read,write')return deny()
+  if(definitions.map(d=>d.name).join(',')!==(pinned.packageDownload===true?'bash,download_package,read,write':'bash,read,write'))return deny()
   registration=router.register({run:{scope,profile:pinned,signal,maxToolCalls,allowHistoricalModelRoutes:true},agent,definitions,authorize:async()=>authorize(),
    async *dispatch(_run,body,callSignal){
     const messages=[]

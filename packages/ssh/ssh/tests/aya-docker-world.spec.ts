@@ -241,6 +241,40 @@ describe('AYA isolated Office generation and readback',()=>{
  },120_000)
 })
 
+describe('AYA model-free native context compaction',()=>{
+ it('prunes large tool output under pressure without losing user history or tool identity',async()=>{
+  const stateRoot=await mkdtemp(join(tmpdir(),'aya-prune-state-'))
+  let seed:Awaited<ReturnType<typeof world>>|undefined,worker:Awaited<ReturnType<typeof world>>|undefined
+  try{
+   seed=await world('prune-schema')
+   const profile={provider:'mock',model:'mock',contextWindow:10000,maxOutputTokens:512,tools:[...seed.ctx!.tools.getAll()].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).map(d=>({name:d.name,description:d.description,parameters:d.parameters}))}
+   await seed.cleanup();seed=undefined
+   worker=await world('durable')
+   let calls=0
+   const scope={projectId:'prune_project',workspaceId:'prune_workspace',sessionId:'prune_session'}
+   const result=await executePrivateNativeHost({stateRoot,storageKey:'f'.repeat(64),scope,profile,authorize:async()=>true,maxToolCalls:2,...worker.transport,prompt:'Keep my original prompt',async *dispatch(body:any){
+    calls++
+    if(calls===1)yield* toolCallResponse('prune-output','bash',{description:'Generate long diagnostic output',command:'python3 -c \'print("HEAD"+"A"*7000+"TAIL")\''})
+    else {
+     const tool=body.messages.find((m:any)=>m.role==='tool'&&m.toolCallId==='prune-output')
+     const output=JSON.stringify(tool.content)
+     expect(tool.isError).toBe(false)
+     expect(output).toContain('tool result middle pruned')
+     expect(output).toContain('HEAD')
+     expect(output).toContain('TAIL')
+     expect(output.length).toBeLessThan(5000)
+     expect(body.messages.some((m:any)=>m.role==='user'&&!m.runtimeContext&&m.content[0].text==='Keep my original prompt')).toBe(true)
+     yield* textResponse('Context reduced')
+    }
+   }})
+   expect(calls).toBe(2)
+   expect(result).toEqual({finalText:'Context reduced'})
+   expect(await readPrivateNativeHistory({stateRoot,storageKey:'f'.repeat(64),scope,signal:new AbortController().signal,authorize:async()=>true})).toEqual([{role:'user',text:'Keep my original prompt'},{role:'assistant',text:'Context reduced'}])
+   console.log('AYA_NATIVE_MODEL_FREE_COMPACTION=PASS')
+  }finally{try{await Promise.all([seed?.cleanup(),worker?.cleanup()])}finally{await rm(stateRoot,{recursive:true,force:true})}}
+ },120_000)
+})
+
 describe('AYA verified isolated attachment staging',()=>{
  it('copies exact input bytes through the Native filesystem before running tools and rejects a mismatched digest',async()=>{
   const stateRoot=await mkdtemp(join(tmpdir(),'aya-input-state-'))
