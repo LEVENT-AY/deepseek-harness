@@ -65,14 +65,25 @@ export async function mountPrivateNativeWorld(ctx,connection,projectRoot,profile
  await ctx.plugin(LlmRuntime)
  await ctx.plugin(SessionStore)
  await ctx.plugin(SessionProjectionRegistry)
- await ctx.plugin(SystemPrompt,{personaSuffix:"The isolated workspace provides Node.js, Python 3, python-docx, openpyxl, ReportLab, Pillow, Arabic shaping libraries and an Amiri font. Prefer the installed runtime and libraries over installing a new environment. Internet research is handled separately from code execution. Keep generated documents, datasets and verbose logs in workspace files; inspect targeted excerpts and use concise tool output rather than repeatedly printing complete files. Preserve full artifacts and use the requested delivery mechanism."})
- await ctx.plugin(Tools)
- await ctx.plugin(NativeToolRegistry)
- await ctx.plugin(AgentRegistry)
  await ctx.plugin(SandboxPolicyService,{mode:'workspace-write',workspaceRoot:root})
  ctx.provide('ssh',connection)
  await ctx.plugin(SshFileSystem)
  await ctx.plugin(SshSubprocessRuntime)
+ // Read once from the actual admitted worker's immutable root, not user files.
+ let inventory=''
+ try {
+  const handle=ctx.subprocess.spawn({argv:['/bin/cat','/opt/aya-runtime/runtime-manifest.json'],cwd:root,signal:AbortSignal.timeout(3000),stdio:{stdin:'ignore',stdout:{maxBytes:8192},stderr:{maxBytes:512}},graceMs:500})
+  const done=await handle.done
+  if(done.exitCode===0&&await handle.waitForExit()){
+   const raw=handle.collected.stdout.readFrom(0).text
+   const value=JSON.parse(raw)
+   if(value.schemaVersion===1&&/^[a-f0-9]{40}$/.test(value.sourceRevision)&&['core','media'].includes(value.variant)&&Buffer.byteLength(raw)<=8192)inventory=JSON.stringify(value)
+  }
+ }catch{/* Older verified worker images have no manifest. Do not assume tools. */}
+ await ctx.plugin(SystemPrompt,{personaSuffix:(inventory?'Verified worker runtime inventory: '+inventory+'. ':'Runtime inventory unavailable; verify only the specific required tool. ')+'Prefer installed tools and project-local dependencies. Internet research is separate from offline code execution. Keep verbose results in workspace files, use targeted excerpts and preserve full deliverables.'})
+ await ctx.plugin(Tools)
+ await ctx.plugin(NativeToolRegistry)
+ await ctx.plugin(AgentRegistry)
  await ctx.plugin(WorkingDirectory,{defaultDirectory:root})
  await ctx.plugin(LocalBashExecutor,{cwd:root,timeoutMs:10000,maxTimeoutMs:10000,maxOutputBytes:8192,maxSpillBytes:65536})
  await ctx.plugin(ShellEnvRegistry,{dshHome:'/data/dsh'})

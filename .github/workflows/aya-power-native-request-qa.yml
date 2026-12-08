@@ -7,6 +7,7 @@ on:
       - 'integrations/aya-sso/private-agent-host.mts'
       - 'integrations/aya-sso/package-native-image.sh'
       - 'integrations/aya-sso/office-worker-qa.py'
+      - 'integrations/aya-sso/runtime-manifest.py'
       - 'packages/ssh/ssh/src/index.ts'
       - 'packages/llm/llm/src/call-config.ts'
       - 'packages/core/agent-loop/tests/aya-power-native-gate.spec.ts'
@@ -66,8 +67,12 @@ jobs:
           set -euo pipefail
           # This is only a CI fixture layer; never build or publish the AYA release here.
           packages="$(sed -n 's/.*apt-get install -y --no-install-recommends ca-certificates curl git \(.*\) && rm -rf.*/\1/p' integrations/aya-sso/package-native-image.sh)"
-          test "$packages" = 'python3 python3-docx python3-openpyxl python3-reportlab poppler-utils python3-pil python3-arabic-reshaper python3-bidi python3-six fonts-hosny-amiri'
-          printf 'FROM node:24-bookworm\nRUN apt-get update && apt-get install -y --no-install-recommends %s && rm -rf /var/lib/apt/lists/*\n' "$packages" | docker build -t aya-office-source-qa:local -
+          test "$packages" = 'python3 python3-docx python3-openpyxl python3-reportlab poppler-utils python3-pil python3-arabic-reshaper python3-bidi python3-six fonts-hosny-amiri wget python-is-python3 python3-pip python3-venv zip unzip jq sqlite3 python3-pypdf python3-numpy python3-pandas python3-matplotlib fontconfig fonts-noto-core'
+          fixture="$(mktemp -d)"
+          trap 'rm -rf "$fixture"' EXIT
+          cp integrations/aya-sso/runtime-manifest.py "$fixture/"
+          printf 'FROM node:24-bookworm\nRUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git %s && rm -rf /var/lib/apt/lists/*\nCOPY runtime-manifest.py /opt/aya-runtime/runtime-manifest.py\nRUN python3 /opt/aya-runtime/runtime-manifest.py %s > /opt/aya-runtime/runtime-manifest.json\n' "$packages" "$GITHUB_SHA" > "$fixture/Dockerfile"
+          docker build -t aya-office-source-qa:local "$fixture"
       - run: pnpm exec vitest run packages/ssh/ssh/tests/aya-docker-world.spec.ts
         env:
           AYA_WORLD_QA_DEBUG: '1'

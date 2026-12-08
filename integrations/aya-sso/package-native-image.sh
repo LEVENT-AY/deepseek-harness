@@ -9,6 +9,7 @@ cp integrations/aya-sso/public-agent-projection.mjs "$context/aya-power-world/"
 cp integrations/aya-sso/private-agent-host.mts "$context/aya-power-world/private-agent-host.mjs"
 cp integrations/aya-sso/public-{admission,assertion,execution,session-policy,workspace-policy,project-policy,project-remote,project-resource,project-provision,project-coordinator}.mjs "$context/integrations/"
 cp integrations/aya-sso/public-profile.patch.yml "$context/integrations/"
+cp integrations/aya-sso/runtime-manifest.py "$context/runtime-manifest.py"
 python3 - <<'PY'
 import json, pathlib, tarfile
 root=pathlib.Path('/tmp/aya-native-image')
@@ -45,11 +46,14 @@ COPY package.json ./
 RUN npm install --no-audit --no-fund --loglevel=warn && node node_modules/@deepseek-ai/dsh/lib/bin.js --version && npm cache clean --force
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
 WORKDIR /opt/aya-runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-docx python3-openpyxl python3-reportlab poppler-utils python3-pil python3-arabic-reshaper python3-bidi python3-six fonts-hosny-amiri && rm -rf /var/lib/apt/lists/* && mkdir -p /data/dsh /data/workspaces && chown -R node:node /data
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-docx python3-openpyxl python3-reportlab poppler-utils python3-pil python3-arabic-reshaper python3-bidi python3-six fonts-hosny-amiri wget python-is-python3 python3-pip python3-venv zip unzip jq sqlite3 python3-pypdf python3-numpy python3-pandas python3-matplotlib fontconfig fonts-noto-core && rm -rf /var/lib/apt/lists/* && mkdir -p /data/dsh /data/workspaces && chown -R node:node /data
 COPY --from=install /opt/aya-runtime/node_modules ./node_modules
 COPY --from=install /opt/aya-runtime/package*.json ./
 COPY integrations /opt/aya-sso
 COPY aya-power-world /opt/aya-runtime/aya-power-world
+COPY runtime-manifest.py /opt/aya-runtime/runtime-manifest.py
+ARG AYA_SOURCE_SHA
+RUN python3 /opt/aya-runtime/runtime-manifest.py "$AYA_SOURCE_SHA" > /opt/aya-runtime/runtime-manifest.json && chmod 0444 /opt/aya-runtime/runtime-manifest.json
 RUN test -f /opt/aya-runtime/node_modules/@deepseek-ai/dsh-ssh/lib/helper.js && sha256sum /opt/aya-runtime/node_modules/@deepseek-ai/dsh-ssh/lib/helper.js > /opt/aya-runtime/aya-power-world/helper.sha256
 ENV DSH_HOME=/data/dsh DSH_TELEMETRY_DISABLED=1 AYA_HARNESS_PUBLIC_WORKSPACE_ROOT=/data/workspaces
 USER node
@@ -59,5 +63,22 @@ COPY aya-entrypoint.sh /usr/local/bin/aya-entrypoint
 ENTRYPOINT ["/usr/local/bin/aya-entrypoint"]
 CMD ["--profile","web","--patch","/opt/aya-sso/public-profile.patch.yml","--no-open","--port","3080"]
 DOCKER
-docker build --label "org.opencontainers.image.source=https://github.com/LEVENT-AY/deepseek-harness" --label "org.opencontainers.image.revision=$SOURCE_SHA" --label "aya.ci.qa-run=$QA_RUN" --tag "aya-native-harness:$SOURCE_SHA" "$context"
+docker build --build-arg "AYA_SOURCE_SHA=$SOURCE_SHA" --label "org.opencontainers.image.source=https://github.com/LEVENT-AY/deepseek-harness" --label "org.opencontainers.image.revision=$SOURCE_SHA" --label "aya.ci.qa-run=$QA_RUN" --tag "aya-native-harness:$SOURCE_SHA" "$context"
 docker run --rm --network none "aya-native-harness:$SOURCE_SHA" --version
+
+# Record actual shared-layer and logical image sizes without another deployment.
+docker image inspect "aya-native-harness:$SOURCE_SHA" --format 'CORE_BYTES={{.Size}} CORE_ID={{.Id}}'
+docker history --no-trunc "aya-native-harness:$SOURCE_SHA" --format '{{.Size}} {{.CreatedBy}}'
+# Optional derivative; never select it for a customer until admitted by the launcher.
+if [[ "${AYA_BUILD_MEDIA:-0}" == 1 ]]; then
+  docker build --build-arg "CORE=aya-native-harness:$SOURCE_SHA" --build-arg "AYA_SOURCE_SHA=$SOURCE_SHA" -t "aya-native-harness-media:$SOURCE_SHA" -f - "$context" <<'MEDIA'
+ARG CORE
+FROM ${CORE}
+USER root
+ARG AYA_SOURCE_SHA
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/* && python3 /opt/aya-runtime/runtime-manifest.py "$AYA_SOURCE_SHA" > /opt/aya-runtime/runtime-manifest.json && chmod 0444 /opt/aya-runtime/runtime-manifest.json
+USER node
+MEDIA
+  docker image inspect "aya-native-harness-media:$SOURCE_SHA" --format 'MEDIA_BYTES={{.Size}} MEDIA_ID={{.Id}}'
+  docker history --no-trunc "aya-native-harness-media:$SOURCE_SHA" --format '{{.Size}} {{.CreatedBy}}'
+fi
