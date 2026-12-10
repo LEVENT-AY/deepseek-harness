@@ -91,7 +91,8 @@ export async function mountPrivateNativeWorld(ctx,connection,projectRoot,profile
  await ctx.plugin(WorkingDirectory,{defaultDirectory:root})
  await ctx.plugin(LocalBashExecutor,{cwd:root,timeoutMs:10000,maxTimeoutMs:10000,maxOutputBytes:8192,maxSpillBytes:65536})
  await ctx.plugin(ShellEnvRegistry,{dshHome:'/data/dsh'})
- await ctx.plugin(ToolFs,{read:true,write:true,edit:false,applyPatch:false,readImage:false})
+ const grantedTools=new Set(profile.tools.map(tool=>tool.name))
+ await ctx.plugin(ToolFs,{read:true,write:true,edit:grantedTools.has("edit"),applyPatch:grantedTools.has("apply_patch"),readImage:false})
  await ctx.plugin(ToolBash,{enableRunInBackground:false,promoteOnTimeout:false})
  if(profile.packageDownload===true){
   if(typeof downloadPackage!=='function'||!id(runId))return deny()
@@ -227,7 +228,7 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
   if(agent.model.current()?.provider!==pinned.provider||agent.model.current()?.model!==pinned.model)agent.model.select({provider:pinned.provider,model:pinned.model})
   if(agent.model.current()?.provider!==pinned.provider||agent.model.current()?.model!==pinned.model)return deny()
   const definitions=sorted(ctx.tools.getAll(agent))
-  if(definitions.map(d=>d.name).join(',')!==(pinned.packageDownload===true?'bash,download_package,read,write':'bash,read,write'))return deny()
+  if(definitions.map(d=>d.name).join(',')!==sorted(pinned.tools).map(d=>d.name).join(','))return deny()
   registration=router.register({run:{scope,profile:pinned,signal,maxToolCalls,allowHistoricalModelRoutes:true},agent,definitions,authorize:async()=>authorize(),
    async *dispatch(_run,body,callSignal){
     const messages=[]
