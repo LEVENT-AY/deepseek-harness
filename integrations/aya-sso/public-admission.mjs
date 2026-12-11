@@ -243,8 +243,20 @@ export function apply(ctx) {
       const settled=new EventEmitter({captureRejections:false})
       settled.setMaxListeners(0)
       ctx.on('aya-public/signed-prompt',async(principal,request,selection,attachments,signal,next)=>{
-        if(principal.kind!=='aya-user'||guestText(principal))return next()
+        if(principal.kind!=='aya-user')return next()
         const id=request.sessionId
+        if(guestText(principal)){
+          if(!publicTextPrompt({sessionIds:[id]},request))throw Error('AYA_POWER_PROMPT_INVALID')
+          const policy=await authorize(principal,id)
+          await registry.refresh()
+          const selected=await selection()
+          if(!selected||!allowedSelection(policy,selected.provider,selected.model)||!await ctx.llm.isModelInCatalog(selected.provider,selected.model)){
+            const model=defaultSelection(policy)
+            if(!model||!await ctx.llm.isModelInCatalog(model.provider,model.model))throw denied()
+            await selection(model)
+          }
+          return next()
+        }
         const content=request.content
         if(request.mode!=='queue'||!Array.isArray(content)||content.length>32||content.some(part=>part?.type!=='file'&&part?.type!=='text'))throw Error('AYA_POWER_PROMPT_INVALID')
         const text=content.filter(part=>part.type==='text').map(part=>part.text).join('').trim()

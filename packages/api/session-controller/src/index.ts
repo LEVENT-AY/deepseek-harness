@@ -104,7 +104,7 @@ declare module '@deepseek-ai/cordis' {
     /** Deployment-owned dispatch to the authoritative Session runtime. Undefined delegates to local admission.
      * @mode waterfall
      */
-    'aya-public/signed-prompt'(principal: Principal, request: SessionPromptRequest, model: () => Promise<ModelSelection | undefined>, attachments: () => Promise<readonly { fileName: string; base64: string }[]>, signal: AbortSignal, next: () => Promise<SessionPromptValue | undefined>): Promise<SessionPromptValue | undefined>
+    'aya-public/signed-prompt'(principal: Principal, request: SessionPromptRequest, model: (selection?: ModelSelection) => Promise<ModelSelection | undefined>, attachments: () => Promise<readonly { fileName: string; base64: string }[]>, signal: AbortSignal, next: () => Promise<SessionPromptValue | undefined>): Promise<SessionPromptValue | undefined>
     /** Deployment-owned cancellation for the same authenticated Session.
      * @mode waterfall
      */
@@ -512,7 +512,11 @@ export class SessionController extends TypertRemoteService {
     // The caller is recorded only when it is not the owner, so owner messages keep their exact source.
     const principal = principalOf(this.ctx.invocation)
     if (principal !== undefined && String(principal.kind) === 'aya-user') {
-      const accepted = await this.ctx.waterfall('aya-public/signed-prompt', principal, request, async () => {
+      const accepted = await this.ctx.waterfall('aya-public/signed-prompt', principal, request, async (selection?: ModelSelection) => {
+        if (selection !== undefined) {
+          signal.throwIfAborted()
+          await this.commands.selectModel({ sessionId: request.sessionId, ...selection }, false)
+        }
         const found = await this.agents.resolveAgent(request.sessionId)
         if ('error' in found) throw found.error
         return found.agent.model.current()
