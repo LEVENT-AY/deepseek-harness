@@ -4,7 +4,7 @@ import { verifyPublicAssertion } from './public-assertion.mjs'
 import { publicWorkspaceBindings, ensurePublicWorkspace, publicWorkspacePath } from './public-workspace-policy.mjs'
 
 import { createNativePolicyClient, installPublicExecution, registerPublicRelayAdapter } from './public-execution.mjs'
-import { installPublicSessionHooks, publicPromptSections, publicCatalog, allowedSelection, publicTextPrompt } from './public-session-policy.mjs'
+import { installPublicSessionHooks, publicPromptSections, publicCatalog, allowedSelection, publicTextPrompt, defaultSelection } from './public-session-policy.mjs'
 import { projectRemoteBindings } from './public-project-remote.mjs'
 import { createPowerProvisionCoordinator, defaultPowerRequestId, defaultPowerSessionId, createPowerSessionQueue } from './public-project-coordinator.mjs'
 
@@ -39,6 +39,8 @@ export function apply(ctx) {
   // Exactly one writer for a public session. Browser task mode uses the
   // separately authorized private Native history, never the local text agent.
   if(browserTask&&(!projectModels||projectText||execution))throw Error('AYA_POWER_BROWSER_TASK_CONFIG')
+  const projectNativeTask=process.env.AYA_HARNESS_POWER_NATIVE_COMPOSER_PILOT==='true'
+  if(projectNativeTask&&(!projectModels||projectText||execution||browserTask))throw Error('AYA_POWER_NATIVE_COMPOSER_CONFIG')
   const coordinator=projectBootstrap?createPowerProvisionCoordinator({root,registry:ctx.workspaceRegistry}):undefined
   const peers=new Map()
   const idOf=p=>JSON.stringify([p.identityKind,p.subject])
@@ -87,7 +89,7 @@ export function apply(ctx) {
       const entry=peers.get(idOf(principal))
       if(!entry||entry.peer.principal.plan!==principal.plan||entry.peer.signal.aborted)return []
       const workspaces=ctx.workspaceRegistry.list().map(w=>({id:w.id,path:w.path,sessionIds:[...w.sessionIds]}))
-      if(projectRead)return projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces,bootstrap:projectBootstrap,sessionProvision,projectModels,projectText})
+      if(projectRead)return projectRemoteBindings({root,principal:entry.claim,snapshot:entry.projectSnapshot,workspaces,bootstrap:projectBootstrap,sessionProvision,projectModels,projectText,projectNativeTask})
       return publicWorkspaceBindings(root,entry.claim,workspaces,Math.floor(Date.now()/1000),execution)
     },
   })
@@ -220,6 +222,41 @@ export function apply(ctx) {
       if(!await ctx.llm.isModelInCatalog(request.provider,request.model))return false
       return allowedSelection(await authorize(principal,request.sessionId),request.provider,request.model)
     })
+    if(projectNativeTask){
+      const active=new Map()
+      ctx.on('aya-public/signed-prompt',async(principal,request,selection,signal,next)=>{
+        if(principal.kind!=='aya-user')return next()
+        const id=request.sessionId
+        if(request.mode!=='queue'||!publicTextPrompt({sessionIds:[id]},request))throw Error('AYA_POWER_PROMPT_INVALID')
+        const policy=await authorize(principal,id)
+        if(!policy.requestedCapabilities?.includes('code-execution'))throw Error('AYA_POWER_TOOLS_DENIED')
+        const selected=await selection()
+        const current=await authorize(principal,id)
+        signal.throwIfAborted()
+        const model=selected&&allowedSelection(current,selected.provider,selected.model)?selected:defaultSelection(current)
+        if(!model)throw denied()
+        if(active.has(id))throw Error('AYA_POWER_WORKER_BUSY')
+        const entry=peers.get(idOf(principal))
+        if(entry?.peer.principal!==principal||!entry.assertion)throw Error('AYA_POWER_TASK_PEER_DENIED')
+        const cancellation=new AbortController()
+        const run={principal,cancellation}
+        active.set(id,run)
+        try{
+          const task={taskId:request.requestId,sessionId:id,model:'harness:'+model.provider+'/'+model.model,prompt:request.content.map(part=>part.text).join(''),deliverFiles:false,files:[]}
+          const result=await projectClient.runPowerTask(entry.assertion,task,AbortSignal.any([signal,entry.peer.signal,cancellation.signal]))
+          if(result.taskId!==task.taskId||result.state!=='worker-exited')throw denied()
+          return {accepted:true}
+        }finally{active.delete(id)}
+      })
+      ctx.on('aya-public/signed-cancel',async(principal,request,next)=>{
+        if(principal.kind!=='aya-user')return next()
+        await authorize(principal,request.sessionId)
+        const run=active.get(request.sessionId)
+        if(run?.principal!==principal)throw denied()
+        run.cancellation.abort()
+        return {accepted:true}
+      })
+    }
     if(projectText){
       ctx.on('aya-public/prompt',async(principal,request,signal,next)=>{
         if(principal.kind!=='aya-user')return next()

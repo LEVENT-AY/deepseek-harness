@@ -64,3 +64,12 @@ test('POWER ENGINE text grants remain session scoped and opt-in',()=>{
  assert.ok(!bindings({sessionProvision:true,projectText:true}).flatMap(b=>b.role.actions).includes('session/prompt'))
  assert.deepEqual(bindings({sessionProvision:true,projectModels:true,projectText:true,now:now+5}),[])
 })
+
+test('signed task admission grants the native prompt and cancel RPCs only on an owned session',()=>{
+ const flags={sessionProvision:true,projectModels:true,projectNativeTask:true}
+ const active=bindings(flags)
+ assert.equal(active.filter(b=>b.role.actions.includes('session/prompt')).length,2)
+ assert.ok(active.filter(b=>b.role.actions.includes('session/prompt')).every(b=>b.resource.kind==='session'&&b.role.actions.includes('session/cancel')))
+ assert.deepEqual(bindings({...flags,principal:b}),[])
+ assert.ok(!active.flatMap(b=>b.role.actions).some(a=>['terminal/run','session/attachment','workspace/create'].includes(a)))
+})
