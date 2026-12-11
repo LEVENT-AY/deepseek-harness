@@ -24,7 +24,8 @@ import {
 import { SessionCommandController, hasPromptContent } from './commands.ts'
 import { resolveSessionResource } from './session-resource.ts'
 import { SessionControlController } from './control.ts'
-import { HistoryController } from './history/controller.ts'
+import { HistoryController, resolveHistoryRequest } from './history/controller.ts'
+import { pagePresentation, rejectNotFound } from './history.ts'
 import { StateController } from './state/controller.ts'
 import { WebController } from './web/controller.ts'
 import { SessionFileReferences } from './file-references.ts'
@@ -572,7 +573,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('page')
   page(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
-    return this.historyController.events(request, signal)
+    return this.readHistory(request, signal)
   }
 
   /**
@@ -583,7 +584,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote
   events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
-    return this.historyController.events(request, signal)
+    return this.readHistory(request, signal)
   }
 
   /**
@@ -593,8 +594,16 @@ export class SessionController extends TypertRemoteService {
    * @returns readiness and subsequent events, without a snapshot.
    */
   @Remote({ mode: 'stream' })
-  observeEvent(request: SessionObserveEventRequest, signal: AbortSignal): AsyncIterable<SessionEventFrame> {
-    return this.historyController.observeEvent(request, signal)
+  async *observeEvent(request: SessionObserveEventRequest, signal: AbortSignal): AsyncIterable<SessionEventFrame> {
+    const source = await this.signedFollow(request, signal)
+    if (source === undefined) {
+      yield* this.historyController.observeEvent(request, signal)
+      return
+    }
+    for await (const frame of source) {
+      if (frame.type === 'snapshot') yield { type: 'ready' }
+      if (frame.type === 'event') yield frame
+    }
   }
 
   /**
@@ -650,16 +659,33 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote({ mode: 'stream' })
   async *follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame> {
-    const principal = principalOf(this.ctx.invocation)
-    if (principal !== undefined && String(principal.kind) === 'aya-user') {
-      const source = await this.ctx.waterfall('aya-public/signed-follow', principal, request,
-        () => this.webController.follow({ ...request, activate: false }, signal), signal, () => Promise.resolve(undefined))
-      if (source !== undefined) {
-        yield* source
-        return
-      }
+    const source = await this.signedFollow(request, signal)
+    if (source === undefined) {
+      yield* this.webController.follow(request, signal)
+      return
     }
-    yield* this.webController.follow(request, signal)
+    const { address, maxMessages, turnWindow } = request
+    const spec = resolveHistoryRequest({ address, maxMessages, turnWindow })
+    for await (const frame of source) {
+      yield frame.type === 'snapshot' ? { ...frame, ...pagePresentation(frame, spec) } : frame
+    }
+  }
+
+  private async readHistory(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
+    const source = await this.signedFollow({ address: request.address }, signal)
+    if (source === undefined) return this.historyController.events(request, signal)
+    const spec = resolveHistoryRequest(request)
+    for await (const frame of source) {
+      if (frame.type === 'snapshot') return pagePresentation(frame, spec)
+    }
+    return rejectNotFound(request.address)
+  }
+
+  private async signedFollow(request: SessionFollowRequest, signal: AbortSignal): Promise<AsyncIterable<SessionFollowFrame> | undefined> {
+    const principal = principalOf(this.ctx.invocation)
+    if (principal === undefined || String(principal.kind) !== 'aya-user') return undefined
+    return this.ctx.waterfall('aya-public/signed-follow', principal, request,
+      () => this.webController.follow({ ...request, activate: false }, signal), signal, () => Promise.resolve(undefined))
   }
 
   /**

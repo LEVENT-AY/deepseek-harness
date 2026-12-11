@@ -1,9 +1,6 @@
 /** Shared Session history pagination, address validation and wire conversion. */
 
-import {
-  isAppendSurfaceEvent,
-  SessionLogOffset,
-} from '@deepseek-ai/dsh-session'
+import { isAppendSurfaceEvent } from '@deepseek-ai/dsh-session'
 import type {
   SessionEvent,
   SessionHeader,
@@ -17,6 +14,8 @@ import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type {
   SessionAddress,
   SessionEventEntry,
+  SessionEventsPage,
+  SessionFollowFrame,
   SessionHistoryRecord,
   SessionPageRequest,
   SessionWireEvent,
@@ -136,34 +135,67 @@ export function paginate(
   throughSeq: SessionSeqCursor,
   turnWindow?: SessionPageRequest['turnWindow'],
 ): { readonly events: SessionEvent[]; readonly hasMore: boolean } {
-  const end = SessionLogOffset(Math.min(throughSeq + 1, beforeSeq ?? throughSeq + 1))
+  const page = historyWindow(events, beforeSeq, maxMessages, throughSeq, turnWindow, event => {
+    let messageStart: number | undefined
+    if (MESSAGE_TYPES.has(event.type) && isAppendSurfaceEvent(event)) {
+      messageStart = event.seq
+      if (event.sourceEventSeqs !== undefined) {
+        for (const source of event.sourceEventSeqs) {
+          if (source < messageStart) messageStart = source
+        }
+      }
+    }
+    return { type: event.type, messageStart }
+  })
+  return { events: page.items, hasMore: page.hasMore }
+}
+
+/** Apply native history paging to the contiguous, projected Session records. */
+export function pagePresentation(
+  snapshot: Extract<SessionFollowFrame, { type: 'snapshot' }>,
+  request: SessionPageRequest & { readonly maxMessages: number },
+): SessionEventsPage {
+  const cursor = request.throughSeq ?? snapshot.cursor
+  if (cursor > snapshot.cursor) {
+    throw new RemoteError('gateway/bad-request', `session history cut ${String(cursor)} exceeds ${String(snapshot.cursor)}`, {})
+  }
+  const page = historyWindow(snapshot.records, request.beforeSeq, request.maxMessages, cursor, request.turnWindow, ({ event }) => ({
+    type: event.type,
+    // The private presentation assigns its own dense sequence and omits raw source links.
+    messageStart: MESSAGE_TYPES.has(event.type) && event.surfaceOp === 'append' ? event.seq : undefined,
+  }))
+  return { cursor, records: page.items, hasMore: page.hasMore }
+}
+
+function historyWindow<T>(
+  values: readonly T[],
+  beforeSeq: number | undefined,
+  maxMessages: number,
+  throughSeq: number,
+  turnWindow: SessionPageRequest['turnWindow'],
+  classify: (value: T) => { readonly type: string; readonly messageStart: number | undefined },
+): { readonly items: T[]; readonly hasMore: boolean } {
+  const end = Math.min(throughSeq + 1, beforeSeq ?? throughSeq + 1)
   let count = 0
   let turns = 0
-  let cut = SessionLogOffset(0)
+  let cut = 0
   for (let index = end - 1; index >= 0; index--) {
-    const event = events[index] as SessionEvent
+    const event = classify(values[index]!)
     if (turnWindow !== undefined && event.type === 'turn/start') {
       turns++
       if (count >= turnWindow.minMessages && turns >= turnWindow.minTurns) {
-        cut = SessionLogOffset(index)
+        cut = index
         break
       }
     }
-    if (!MESSAGE_TYPES.has(event.type) || !isAppendSurfaceEvent(event)) continue
+    if (event.messageStart === undefined) continue
     count++
-    const sources = event.sourceEventSeqs
-    let groupStart = event.seq
-    if (sources !== undefined) {
-      for (const source of sources) {
-        if (source < groupStart) groupStart = source
-      }
-    }
     if (count >= maxMessages) {
-      cut = SessionLogOffset(groupStart)
+      cut = event.messageStart
       break
     }
   }
-  return { events: events.slice(cut, end), hasMore: cut > 0 }
+  return { items: values.slice(cut, end), hasMore: cut > 0 }
 }
 
 /**
