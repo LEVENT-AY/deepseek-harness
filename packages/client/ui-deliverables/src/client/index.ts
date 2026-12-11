@@ -76,6 +76,18 @@ export function apply(ctx: ClientContext): void {
         loadChangesSummary: (sessionId, seq) => summaries.load(sessionId, seq),
         openPresented: (sessionId, seq, index, action, application) => opener.open(sessionId, seq, index, action, application),
         openChanged: (sessionId, seq, index, action, application) => opener.openChanged(sessionId, seq, index, action, application),
+        downloadPresented: async (sessionId, path) => {
+            const menus = ctx.contextMenus
+            const menu = menus.resolve({ kind: 'file', value: { sessionId, path } })
+            try {
+              await menu.ready
+              const id = 'file-actions.file/download'
+              if (menu.source.getSnapshot().some(action => action.id === id && !action.disabled)) menu.select(id)
+              else menus.notify(ctx.locale.bind(NS)('presented.downloadError'), false)
+            } finally {
+              menu.dispose()
+            }
+        },
         openChangesReview: (coordinates, index) => {
           ctx.sidebarRight.openResource(changesReviewAddress(coordinates), { params: { index } })
         },
