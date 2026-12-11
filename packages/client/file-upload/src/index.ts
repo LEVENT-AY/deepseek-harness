@@ -7,7 +7,7 @@ import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type { CommandFileReceiptResolver } from '@deepseek-ai/dsh-commands'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
-import { Remote, RemoteError, remoteErrorOf, TypertRemoteService, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
+import { Remote, RemoteError, principalOf, remoteErrorOf, TypertRemoteService, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import { handleFileUploadHttp } from './http-route.ts'
 import { FILE_UPLOAD_PATH } from './protocol.ts'
 import type {
@@ -115,6 +115,11 @@ export class FileUploads extends TypertRemoteService {
    */
   @Remote('upload')
   async upload(agent: Agent, request: EncodedFileUploadRequest, signal: AbortSignal): Promise<FileUploadValue> {
+    // AYA's native web client uses the bounded binary route, whose grant and
+    // body are checked before intake. The UI's permission also names this RPC.
+    if (String(principalOf(this.ctx.invocation)?.kind) === 'aya-user') {
+      throw new Error('Use the binary file upload route.')
+    }
     signal.throwIfAborted()
     const file = await this.store(agent, async () => this.ctx.attachments.admitEncodedFile({
       data: request.data,

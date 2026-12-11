@@ -21,6 +21,7 @@ export function projectRemoteBindings({root,principal,snapshot,workspaces,bootst
   if(projectModels&&sessionProvision&&role.resource==='session')actions.push('session/selectModel')
   if((projectText||projectNativeTask)&&projectModels&&sessionProvision&&role.resource==='session')actions.push('session/prompt','session/cancel')
   if(projectNativeTask&&role.resource==='session')actions.push('event:api-session/status')
+  if(projectNativeTask&&principal.identityKind==='account'&&snapshot.fileUpload===true)actions.push('fileUploads/upload')
   return {...role,actions}
  }
  const bindings=[]

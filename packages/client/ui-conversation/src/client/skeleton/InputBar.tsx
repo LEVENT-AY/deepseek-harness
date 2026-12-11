@@ -300,6 +300,7 @@ export const InputBar = memo(function InputBar({
   }, [uploadDenied, locked, machineBusy, subagent, continuable, addFiles, attachments, imageLimits, showToast, t])
 
   const canAcceptDrop = !uploadDenied && (subagent === null || continuable) && !locked && !machineBusy && addFiles !== undefined
+  const attachFromToolbar = isAyaPublicSurface() && canAcceptDrop
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const onPickFiles = (e: ChangeEvent<HTMLInputElement>): void => {
@@ -529,16 +530,16 @@ export const InputBar = memo(function InputBar({
         />
         <div ref={rowRef} className={css.row}>
           <div className={css.tools} hidden={activity}>
-            <Tooltip label={t('input.commands')} side="top" delayMs={500} portal>
+            <Tooltip label={t(attachFromToolbar ? 'input.file' : 'input.commands')} side="top" delayMs={500} portal>
               <button
                 type="button"
                 className={css.add}
-                aria-label={t('input.commands')}
-                aria-haspopup="listbox"
-                aria-expanded={commandMenuOpen}
-                disabled={locked || toggleCommandMenu === undefined}
+                aria-label={t(attachFromToolbar ? 'input.file' : 'input.commands')}
+                aria-haspopup={attachFromToolbar ? undefined : 'listbox'}
+                aria-expanded={attachFromToolbar ? undefined : commandMenuOpen}
+                disabled={locked || (!attachFromToolbar && toggleCommandMenu === undefined)}
                 onMouseDown={keepFocus}
-                onClick={onToggleCommandMenu}
+                onClick={attachFromToolbar ? () => fileInputRef.current?.click() : onToggleCommandMenu}
               >
                 <IconPlusOutlineMedium size={14} />
               </button>
