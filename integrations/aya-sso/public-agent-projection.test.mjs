@@ -137,3 +137,18 @@ test('native skill catalog is distinct from an ordinary prompt and requires the 
  assert.equal(result.messages[0].runtimeContext,'skill-catalog')
  assert.equal(result.messages[1].runtimeContext,undefined)
 })
+
+test('explicit native skill invocation stays bounded and cannot replace the user prompt',()=>{
+ const o=options()
+ const enabled={...run,profile:{...run.profile,tools:[...run.profile.tools,{name:'skill',description:'Load',parameters:{type:'object'}}]}}
+ o.tools=enabled.profile.tools
+ o.toolHistory.tools=enabled.profile.tools
+ const skill={id:'skill-load',role:'user',source:{kind:'skill-invocation',name:'office',form:'instructions'},content:[{type:'text',text:'Skill instructions'}]}
+ o.messages.splice(1,0,skill)
+ assert.equal(projectTrustedNativeAgentRequest(marked(o),enabled,isAgentLoopRequest).messages[1].runtimeContext,'skill-invocation')
+ const prefix=options()
+ prefix.tools=enabled.profile.tools
+ prefix.toolHistory.tools=enabled.profile.tools
+ prefix.messages.unshift(structuredClone(skill))
+ assert.throws(()=>projectTrustedNativeAgentRequest(marked(prefix),enabled,isAgentLoopRequest),/DENIED/)
+})

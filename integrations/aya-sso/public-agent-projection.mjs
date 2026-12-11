@@ -47,7 +47,8 @@ export function projectTrustedNativeAgentRequest(options,run,isAgentLoopRequest)
     m.isError!==undefined&&typeof m.isError!=='boolean'))return deny()
   const switchNotice=role==='user'&&m.source.kind==='model-selection'
   const skillCatalog=role==='user'&&m.source.kind==='skill-catalog'
-  const runtimeContext=role==='user'&&(m.source.kind==='runtime-context'||switchNotice||skillCatalog)
+  const skillInvocation=role==='user'&&m.source.kind==='skill-invocation'
+  const runtimeContext=role==='user'&&(m.source.kind==='runtime-context'||switchNotice||skillCatalog||skillInvocation)
   if(role==='user'){
    if(skillCatalog){
     const source=m.source
@@ -55,6 +56,11 @@ export function projectTrustedNativeAgentRequest(options,run,isAgentLoopRequest)
      !Array.isArray(source.entries)||source.entries.length>32||source.update!==undefined&&source.update!==true||
      source.incomplete!==undefined&&source.incomplete!==true||m.content.length!==1||m.content[0]?.type!=='text'||
      source.entries.some(entry=>!exact(entry,['name','description'])||typeof entry.name!=='string'||!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name)||entry.name.length>64||typeof entry.description!=='string'||Buffer.byteLength(entry.description)>2048))return deny()
+   }else if(skillInvocation){
+    const source=m.source
+    if(!hasUser||!names.has('skill')||!exact(source,['kind','form','name'])||source.form!=='instructions'||
+     typeof source.name!=='string'||source.name.length>64||!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(source.name)||
+     m.content.length!==1||m.content[0]?.type!=='text'||typeof m.content[0].text!=='string'||Buffer.byteLength(m.content[0].text)>32768)return deny()
    }else if(switchNotice){
     if(run.allowHistoricalModelRoutes!==true||!hasUser||!exact(m.source,['kind','form','summary'])||m.source.form!=='notice'||typeof m.source.summary!=='string'||Buffer.byteLength(m.source.summary)>2048||m.content.length!==1||m.content[0]?.type!=='text'||typeof m.content[0].text!=='string'||Buffer.byteLength(m.content[0].text)>2048)return deny()
    }else if(runtimeContext){
@@ -79,7 +85,7 @@ export function projectTrustedNativeAgentRequest(options,run,isAgentLoopRequest)
    }
    return deny()
   })
-  return {role,content,...(runtimeContext?{runtimeContext:skillCatalog?"skill-catalog":true}:{}),...(historicalModel?{modelSource:{provider:m.source.provider,model:m.source.model}}:{}),...(role==='tool'?{toolCallId:m.toolCallId,isError:m.isError===true}:{})}
+  return {role,content,...(runtimeContext?{runtimeContext:skillCatalog||skillInvocation?m.source.kind:true}:{}),...(historicalModel?{modelSource:{provider:m.source.provider,model:m.source.model}}:{}),...(role==='tool'?{toolCallId:m.toolCallId,isError:m.isError===true}:{})}
  })
  if(!hasUser||pending.size||!['user','tool'].includes(messages.at(-1).role))return deny()
  options.signal?.throwIfAborted()
