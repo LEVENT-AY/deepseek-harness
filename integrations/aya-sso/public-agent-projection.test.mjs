@@ -120,3 +120,20 @@ test('preserves trusted runtime reminder separately from ordinary signed user te
  assert.throws(()=>projectTrustedNativeAgentRequest(marked(o),run,isAgentLoopRequest),/DENIED/);
  const bad=options();bad.messages[1].source.model='previous';assert.throws(()=>projectTrustedNativeAgentRequest(marked(bad),enabled,isAgentLoopRequest),/DENIED/);
  })
+
+test('native skill catalog is distinct from an ordinary prompt and requires the pinned skill tool',()=>{
+ const o=options()
+ o.messages.unshift({id:'skills',role:'user',source:{kind:'skill-catalog',form:'catalog',entries:[{name:'office',description:'Document authoring'}]},content:[{type:'text',text:'Available skills: office'}]})
+ const skill={name:'skill',description:'Load a skill',parameters:{type:'object'}}
+ const profile={...run.profile,tools:[...run.profile.tools,skill]}
+ const noTool=structuredClone(o)
+ assert.throws(()=>projectTrustedNativeAgentRequest(marked(noTool),run,isAgentLoopRequest),/DENIED/)
+ o.tools=profile.tools
+ o.toolHistory.tools=profile.tools
+ const wrong=structuredClone(o)
+ wrong.messages[0].source.entries[0].name='../office'
+ assert.throws(()=>projectTrustedNativeAgentRequest(marked(wrong),{...run,profile},isAgentLoopRequest),/DENIED/)
+ const result=projectTrustedNativeAgentRequest(marked(o),{...run,profile},isAgentLoopRequest)
+ assert.equal(result.messages[0].runtimeContext,'skill-catalog')
+ assert.equal(result.messages[1].runtimeContext,undefined)
+})

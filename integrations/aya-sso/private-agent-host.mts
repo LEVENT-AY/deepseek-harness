@@ -132,14 +132,7 @@ export async function mountPrivateNativeWorld(ctx,connection,projectRoot,profile
  ctx.on('agent/pre-step',async({agent,signal},next)=>{
   signal.throwIfAborted()
   const budget=Math.max(1,profile.contextWindow-profile.maxOutputTokens)
-  let bytes=0
-  for(const seq of agent.session.surface.nodes){
-   const event=agent.session.eventAt(seq)
-   if(!event)continue
-   const message=agent.session.deriveEventMessage(event)
-   if(message?.content)bytes+=Buffer.byteLength(JSON.stringify(message.content))+128
-  }
-  if(bytes>budget*0.6)ctx.toolResultPruner.pruneSession(agent.session)
+  if(ctx.tokenMeter.measure(agent.session).totalTokens>budget*0.6)ctx.toolResultPruner.pruneSession(agent.session)
   signal.throwIfAborted()
   return next()
  })
