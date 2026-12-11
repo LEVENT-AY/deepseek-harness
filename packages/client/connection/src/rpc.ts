@@ -150,11 +150,9 @@ export interface ConnectionFetchRoute {
   readonly methods: readonly ConnectionFetchMethod[]
   /** Buffered requests obey the configured JSON cap; streaming requests arrive with backpressure and no aggregate cap. */
   readonly requestBody: ConnectionRequestBodyMode
-  /**
-   * Handle one request after the physical carrier has applied its trust and
-   * authentication policy. Only owner Peers reach an exact route; the shared
-   * handler answers 403 for every other principal.
-   */
+  /** Optional authorization for authenticated non-owner peers on this exact route. */
+  readonly authorize?: (request: Request, peer: PeerScope) => Promise<boolean>
+  /** Handle one request after transport and route authorization. */
   readonly fetch: (request: Request) => Promise<Response>
 }
 

@@ -36,12 +36,10 @@ export function apply(ctx) {
   if(projectModels&&(!sessionProvision||!projectClient?.relay))throw Error('AYA_POWER_MODEL_CONFIG')
   const projectText=process.env.AYA_HARNESS_POWER_TEXT_PILOT==='true'
   if(projectText&&!projectModels)throw Error('AYA_POWER_TEXT_CONFIG')
-  const browserTask=process.env.AYA_HARNESS_POWER_BROWSER_TASK_PILOT==='true'
-  // Exactly one writer for a public session. Browser task mode uses the
-  // separately authorized private Native history, never the local text agent.
-  if(browserTask&&(!projectModels||projectText||execution))throw Error('AYA_POWER_BROWSER_TASK_CONFIG')
   const projectNativeTask=process.env.AYA_HARNESS_POWER_NATIVE_COMPOSER_PILOT==='true'
-  if(projectNativeTask&&(!projectModels||projectText||execution||browserTask))throw Error('AYA_POWER_NATIVE_COMPOSER_CONFIG')
+  if(projectNativeTask&&(!projectModels||projectText||execution))throw Error('AYA_POWER_NATIVE_COMPOSER_CONFIG')
+  const localText=projectText||projectNativeTask
+  const guestText=principal=>projectNativeTask&&principal.identityKind==='guest'
   const coordinator=projectBootstrap?createPowerProvisionCoordinator({root,registry:ctx.workspaceRegistry}):undefined
   const peers=new Map()
   const idOf=p=>JSON.stringify([p.identityKind,p.subject])
@@ -171,7 +169,7 @@ export function apply(ctx) {
   }
   if(projectModels){
     // Catalog-only phase: even internal agent calls may not dispatch a turn.
-    if(!projectText){
+    if(!localText){
       ctx.tools.guard(()=> 'AYA_POWER_EXECUTION_NOT_READY')
       ctx.on('llm/stream',async function*(){throw Error('AYA_POWER_EXECUTION_NOT_READY')})
     }
@@ -179,7 +177,7 @@ export function apply(ctx) {
       if(typeof sessionId!=='string'||!sessionId)return undefined
       const owners=[]
       for(const entry of peers.values()){
-        if(!entry.projectSnapshot?.sessions.some(s=>s.id===sessionId))continue
+        if(projectNativeTask&&!guestText(entry.peer.principal)||!entry.projectSnapshot?.sessions.some(s=>s.id===sessionId))continue
         try{
           await authorize(entry.peer.principal,sessionId)
           const s=entry.projectSnapshot?.sessions.find(s=>s.id===sessionId&&s.state==='active')
@@ -188,7 +186,7 @@ export function apply(ctx) {
       }
       return owners.length===1?owners[0]:undefined
     }
-    const registry=projectText?installPublicExecution(ctx,resolveProjectIdentity,projectClient,{projectText:true}):registerPublicRelayAdapter(ctx,projectClient.relay)
+    const registry=localText?installPublicExecution(ctx,resolveProjectIdentity,projectClient,{projectText:true}):registerPublicRelayAdapter(ctx,projectClient.relay)
     const denied=()=>Error('AYA_POWER_MODEL_DENIED')
     async function authorize(principal,sessionId){
       const entry=peers.get(idOf(principal))
@@ -224,15 +222,38 @@ export function apply(ctx) {
       return allowedSelection(await authorize(principal,request.sessionId),request.provider,request.model)
     })
     if(projectNativeTask){
+      ctx.on('file-upload/authorize',async(peer,request,next)=>{
+        const principal=peer.principal
+        if(principal.kind!=='aya-user')return next()
+        if(guestText(principal))return false
+        const url=new URL(request.url)
+        const id=url.searchParams.get('sessionId'),name=url.searchParams.get('name')
+        const mediaType=url.searchParams.get('mediaType')
+        const length=request.headers.get('content-length')
+        if(!id||!length||!/^\d{1,7}$/.test(length)||Number(length)<1||Number(length)>2*1024*1024)return false
+        if(mediaType===null
+          ?!name||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(name)||name.includes('..')||!(/\.(pdf|docx|xlsx|txt|csv)$/i.test(name))
+          :!['image/png','image/jpeg','image/webp'].includes(mediaType))return false
+        try{
+          const policy=await authorize(principal,id)
+          return !peer.signal.aborted&&!request.signal.aborted&&policy.requestedCapabilities.includes('code-execution')&&policy.requestedCapabilities.includes('file-upload')
+        }catch{return false}
+      })
       const active=new Map()
       const settled=new EventEmitter({captureRejections:false})
       settled.setMaxListeners(0)
-      ctx.on('aya-public/signed-prompt',async(principal,request,selection,signal,next)=>{
-        if(principal.kind!=='aya-user')return next()
+      ctx.on('aya-public/signed-prompt',async(principal,request,selection,attachments,signal,next)=>{
+        if(principal.kind!=='aya-user'||guestText(principal))return next()
         const id=request.sessionId
-        if(request.mode!=='queue'||!publicTextPrompt({sessionIds:[id]},request))throw Error('AYA_POWER_PROMPT_INVALID')
+        const content=request.content
+        if(request.mode!=='queue'||!Array.isArray(content)||content.length>32||content.some(part=>part?.type!=='file'&&part?.type!=='text'))throw Error('AYA_POWER_PROMPT_INVALID')
+        const text=content.filter(part=>part.type==='text').map(part=>part.text).join('').trim()
+        const webSearch=/^\/search\s+/.test(text)
+        const prompt=webSearch?text.replace(/^\/search\s+/,'') : text
+        const hasFiles=content.some(part=>part.type==='file')
+        if(Buffer.byteLength(prompt)>16000||!prompt&&!hasFiles)throw Error('AYA_POWER_PROMPT_INVALID')
         const policy=await authorize(principal,id)
-        if(!policy.requestedCapabilities?.includes('code-execution'))throw Error('AYA_POWER_TOOLS_DENIED')
+        if(!policy.requestedCapabilities?.includes('code-execution')||hasFiles&&!policy.requestedCapabilities.includes('file-upload')||webSearch&&!policy.requestedCapabilities.includes('web-search'))throw Error('AYA_POWER_TOOLS_DENIED')
         const selected=await selection()
         const current=await authorize(principal,id)
         signal.throwIfAborted()
@@ -246,7 +267,8 @@ export function apply(ctx) {
         active.set(id,run)
         ctx.emit('api-session/status',id,true)
         try{
-          const task={taskId:request.requestId,sessionId:id,model:'harness:'+model.provider+'/'+model.model,prompt:request.content.map(part=>part.text).join(''),deliverFiles:false,files:[]}
+          const files=hasFiles?await attachments():[]
+          const task={taskId:request.requestId,sessionId:id,model:'harness:'+model.provider+'/'+model.model,prompt:prompt||'Use the attached files.',deliverFiles:current.requestedCapabilities.includes('file-create')?'auto':false,files,...(webSearch?{webSearch:true}:{})}
           const result=await projectClient.runPowerTask(entry.assertion,task,AbortSignal.any([signal,entry.peer.signal,cancellation.signal]))
           if(result.taskId!==task.taskId||result.state!=='worker-exited')throw denied()
           return {accepted:true}
@@ -257,7 +279,7 @@ export function apply(ctx) {
         }
       })
       ctx.on('aya-public/signed-follow',async(principal,request,opening,signal,next)=>{
-        if(principal.kind!=='aya-user')return next()
+        if(principal.kind!=='aya-user'||guestText(principal))return next()
         if(request.address?.kind!=='session')throw denied()
         const id=request.address.sessionId
         const entry=peers.get(idOf(principal))
@@ -297,7 +319,7 @@ export function apply(ctx) {
         })()
       })
       ctx.on('aya-public/signed-cancel',async(principal,request,next)=>{
-        if(principal.kind!=='aya-user')return next()
+        if(principal.kind!=='aya-user'||guestText(principal))return next()
         await authorize(principal,request.sessionId)
         const run=active.get(request.sessionId)
         if(run?.principal!==principal)throw denied()
@@ -305,9 +327,10 @@ export function apply(ctx) {
         return {accepted:true}
       })
     }
-    if(projectText){
+    if(localText){
       ctx.on('aya-public/prompt',async(principal,request,signal,next)=>{
         if(principal.kind!=='aya-user')return next()
+        if(projectNativeTask&&!guestText(principal))return false
         if(!publicTextPrompt({sessionIds:[request?.sessionId]},request))return false
         const policy=await authorize(principal,request.sessionId)
         await registry.refresh()
@@ -391,7 +414,6 @@ export function apply(ctx) {
       if(principal?.kind!=='aya-user')return
       const entry=peers.get(idOf(principal))
       if(entry?.peer!==peer)return
-      if(browserTask)table.push({kind:'global',name:'__AYA_POWER_BROWSER_TASK__',value:true})
       const nonce=JSON.stringify(entry.nonce)
       table.push({kind:'script',placement:'body',text:
         "(function(){let busy=false,stopped=false,timer;const nonce="+nonce+
@@ -419,7 +441,7 @@ export function apply(ctx) {
       const claim=verifyPublicAssertion(token,key)
       if(!claim)return undefined
       const clientIp=claim.clientIp
-      if((execution||projectText)&&claim.identityKind==='guest'&&!clientIp)return undefined
+      if((execution||localText)&&claim.identityKind==='guest'&&!clientIp)return undefined
       const id=idOf(claim)
       let entry=peers.get(id)
       if(entry&&entry.claim.plan!==claim.plan&&claim.expiresAt<=entry.claim.expiresAt){drop(id,entry);return undefined}

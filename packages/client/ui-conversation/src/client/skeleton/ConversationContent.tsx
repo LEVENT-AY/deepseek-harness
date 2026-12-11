@@ -7,7 +7,6 @@ import { HeroShell, WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
 import css from './ConversationRoot.module.css'
 import { isAyaPublicSurface } from './aya-public-surface.ts'
 import { AyaPublicArtifacts } from './AyaPublicArtifacts.tsx'
-import { AyaPowerConversation, isAyaPowerConversation } from './AyaPowerConversation.tsx'
 
 function ConversationSessionView({ renderSlot }: ConversationViewsProps) {
   return renderSlot('conversation.session', {})
@@ -216,11 +215,9 @@ export function ConversationContent(props: ConversationContentProps) {
       {renderSlot('conversation.hero.frame', { hero: hero && props.variant !== 'embedded' }, {
         children: (
           <div className={css.scrollBody} data-conversation-scroll="">
-            {sessionId !== undefined && props.variant === 'main' && isAyaPublicSurface() && isAyaPowerConversation() ? <AyaPowerConversation key={sessionId} sessionId={sessionId} /> : <>
-              {sessionId === undefined ? null : <Views />}
+            {sessionId === undefined ? null : <Views />}
               {sessionId !== undefined && !hero && props.variant === 'main' && isAyaPublicSurface() && <AyaPublicArtifacts key={sessionId} sessionId={sessionId} running={session?.running ?? false} />}
-              {composerSeat}
-            </>}
+            {composerSeat}
           </div>
         ),
       })}

@@ -175,7 +175,7 @@ export function registerPublicRelayAdapter(ctx,relay){
 
 /** Mount only on a dedicated public Host. Never intercept the admin Host. */
 export function installPublicExecution(ctx,resolveIdentity,client,{projectText=false}={}){
- if(projectText?process.env.AYA_HARNESS_POWER_TEXT_PILOT!=='true'||!client.relay:process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT!=='true')throw Error('AYA_NATIVE_EXECUTION_DISABLED')
+ if(projectText?(process.env.AYA_HARNESS_POWER_TEXT_PILOT!=='true'&&process.env.AYA_HARNESS_POWER_NATIVE_COMPOSER_PILOT!=='true')||!client.relay:process.env.AYA_HARNESS_PUBLIC_EXECUTION_PILOT!=='true')throw Error('AYA_NATIVE_EXECUTION_DISABLED')
  ctx.tools.guard(()=> 'AYA_NATIVE_TEXT_ONLY')
  const registry=client.relay?registerPublicRelayAdapter(ctx,client.relay):undefined
  const active=new Map()

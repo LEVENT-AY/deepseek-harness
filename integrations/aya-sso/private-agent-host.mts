@@ -180,7 +180,7 @@ async function stageInputs(ctx,inputs,signal,authorize){
 /** One admitted task; durable Native session resume, exact mounted tools,
  * cancellation, completed turn proof and writer drain before success.
  * The trusted supervisor removes the worker and releases the DB lease. */
-export async function executePrivateNativeHost({admin,openStream,signal,scope,storageKey,prompt,authorize,dispatch,stateRoot,helperHash,profile,maxToolCalls=16,inputs=Array(),downloadPackage,runId,taskId}){
+export async function executePrivateNativeHost({admin,openStream,signal,scope,storageKey,prompt,authorize,dispatch,stateRoot,helperHash,profile,maxToolCalls=16,inputs=Array(),downloadPackage,runId,taskId,optionalManifest}){
  if(!(signal instanceof AbortSignal)||!id(scope?.sessionId)||!id(scope?.projectId)||!id(scope?.workspaceId)||
   typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>128000||
   typeof authorize!=='function'||typeof dispatch!=='function'||!hash(helperHash)||!profile||
@@ -272,7 +272,10 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
   // must drain the native writer and close the world before the caller sees it.
   const finalText=last.content.filter(b=>b.type==='text').map(b=>b.text).join('')
   if(!finalText.trim()||Buffer.byteLength(finalText)>256*1024)return deny()
-  return {finalText}
+  if(optionalManifest===undefined)return {finalText}
+  if(optionalManifest!=='aya-output-'+taskId+'.json'||!prompt.includes('/data/workspace/'+optionalManifest))return deny()
+  const manifestPresent=await ctx.fs.lstat(join(root,optionalManifest),undefined,signal)!==undefined
+  return {finalText,manifestPresent}
  }finally{
   if(abort)signal.removeEventListener('abort',abort)
   // A disposal or drain rejection prevents a successful task receipt.

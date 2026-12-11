@@ -7,7 +7,7 @@ import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type { CommandFileReceiptResolver } from '@deepseek-ai/dsh-commands'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
-import { Remote, RemoteError, remoteErrorOf, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { Remote, RemoteError, remoteErrorOf, TypertRemoteService, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import { handleFileUploadHttp } from './http-route.ts'
 import { FILE_UPLOAD_PATH } from './protocol.ts'
 import type {
@@ -17,6 +17,9 @@ import type {
 export type * from './types.ts'
 
 declare module '@deepseek-ai/cordis' {
+  interface Events {
+    'file-upload/authorize'(peer: PeerScope, request: Request, next: () => Promise<boolean>): Promise<boolean>
+  }
   interface Context {
     /** Host storage and staged-receipt service for browser file and image uploads. */
     fileUploads: FileUploads
@@ -81,6 +84,7 @@ export class FileUploads extends TypertRemoteService {
         path: FILE_UPLOAD_PATH,
         methods: ['POST'],
         requestBody: 'streaming',
+        authorize: (request, peer) => ctx.waterfall('file-upload/authorize', peer, request, () => Promise.resolve(false)),
         fetch: request => handleFileUploadHttp(this, request),
       }),
       'file-upload: streaming route',

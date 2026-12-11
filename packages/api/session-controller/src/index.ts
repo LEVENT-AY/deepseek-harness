@@ -8,7 +8,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { errorChain, type ReasoningEffortId, type MessageSource } from '@deepseek-ai/dsh-llm'
-import type {} from '@deepseek-ai/dsh-client-file-upload'
+import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload'
 import { canOpenNativePath, nativeFileManager, nativeFileApplications, openNativeFileApplication, openNativeAssociatedPath, revealNativePath } from '@deepseek-ai/dsh-native-command'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
@@ -104,7 +104,7 @@ declare module '@deepseek-ai/cordis' {
     /** Deployment-owned dispatch to the authoritative Session runtime. Undefined delegates to local admission.
      * @mode waterfall
      */
-    'aya-public/signed-prompt'(principal: Principal, request: SessionPromptRequest, model: () => Promise<ModelSelection | undefined>, signal: AbortSignal, next: () => Promise<SessionPromptValue | undefined>): Promise<SessionPromptValue | undefined>
+    'aya-public/signed-prompt'(principal: Principal, request: SessionPromptRequest, model: () => Promise<ModelSelection | undefined>, attachments: () => Promise<readonly { fileName: string; base64: string }[]>, signal: AbortSignal, next: () => Promise<SessionPromptValue | undefined>): Promise<SessionPromptValue | undefined>
     /** Deployment-owned cancellation for the same authenticated Session.
      * @mode waterfall
      */
@@ -516,7 +516,7 @@ export class SessionController extends TypertRemoteService {
         const found = await this.agents.resolveAgent(request.sessionId)
         if ('error' in found) throw found.error
         return found.agent.model.current()
-      }, signal, () => Promise.resolve(undefined))
+      }, () => this.signedAttachments(request, signal), signal, () => Promise.resolve(undefined))
       if (accepted !== undefined) return accepted
       if (!await this.ctx.waterfall('aya-public/prompt', principal, request, signal, () => Promise.resolve(false))) throw new RemoteError('gateway/bad-request', 'Public prompt unavailable', {})
     }
@@ -527,6 +527,37 @@ export class SessionController extends TypertRemoteService {
       ...(principal === undefined ? {} : { principal }),
     }
     return this.commands.prompt(request, source)
+  }
+
+  private async signedAttachments(request: SessionPromptRequest, signal: AbortSignal): Promise<readonly { fileName: string; base64: string }[]> {
+    const ids = [...new Set(request.content.flatMap(part => part.type === 'file' ? [part.receiptId] : []))]
+    if (ids.length === 0) return []
+    const invalid = () => new RemoteError('session/attachment-invalid', 'Invalid file for this session.', { reason: 'FILE_NOT_STAGED' })
+    if (ids.length > 4) throw invalid()
+    const found = await this.agents.resolveAgent(request.sessionId)
+    if ('error' in found) throw found.error
+    let total = 0
+    return Promise.all(ids.map(async (receiptId: FileUploadReceiptId) => {
+      const staged = this.ctx.fileUploads.resolve(found.agent, receiptId)
+      if (staged === undefined) throw invalid()
+      const ref = staged.attachment
+      if (ref.bytes < 1 || ref.bytes > 2 * 1024 * 1024 || (total += ref.bytes) > 4 * 1024 * 1024) throw invalid()
+      signal.throwIfAborted()
+      if (staged.type === 'image') {
+        const { data } = await this.ctx.attachments.readImage(staged.attachment, signal)
+        const extension = staged.attachment.mediaType.split('/')[1]
+        return { fileName: 'image-' + receiptId + '.' + extension, base64: Buffer.from(data).toString('base64') }
+      }
+      const chunks: Uint8Array[] = []
+      let size = 0
+      for await (const chunk of this.ctx.attachments.readFileStream(staged.attachment, signal)) {
+        size += chunk.byteLength
+        if (size > ref.bytes) throw invalid()
+        chunks.push(chunk)
+      }
+      if (size !== ref.bytes) throw invalid()
+      return { fileName: staged.attachment.name, base64: Buffer.concat(chunks).toString('base64') }
+    }))
   }
 
   /**
@@ -664,8 +695,7 @@ export class SessionController extends TypertRemoteService {
       yield* this.webController.follow(request, signal)
       return
     }
-    const { address, maxMessages, turnWindow } = request
-    const spec = resolveHistoryRequest({ address, maxMessages, turnWindow })
+    const spec = resolveHistoryRequest(request)
     for await (const frame of source) {
       yield frame.type === 'snapshot' ? { ...frame, ...pagePresentation(frame, spec) } : frame
     }
