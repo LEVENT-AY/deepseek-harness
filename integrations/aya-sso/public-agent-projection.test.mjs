@@ -152,3 +152,14 @@ test('explicit native skill invocation stays bounded and cannot replace the user
  prefix.messages.unshift(structuredClone(skill))
  assert.throws(()=>projectTrustedNativeAgentRequest(marked(prefix),enabled,isAgentLoopRequest),/DENIED/)
 })
+
+test('native prompt receipt remains in the event log without relaying it to the model',()=>{
+ const o=options()
+ o.messages[0].source.rpcId='59de9bb2-a3e8-4b66-9c04-a47066f7c4e8'
+ assert.deepEqual(projectTrustedNativeAgentRequest(marked(o),run,isAgentLoopRequest).messages[0],{
+  role:'user',content:[{type:'text',text:'Create a file'}],
+ })
+ const invalid=options()
+ invalid.messages[0].source.rpcId='invalid'
+ assert.throws(()=>projectTrustedNativeAgentRequest(marked(invalid),run,isAgentLoopRequest),/DENIED/)
+})

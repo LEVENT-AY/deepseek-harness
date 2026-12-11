@@ -108,6 +108,10 @@ declare module '@deepseek-ai/cordis' {
      * @mode waterfall
      */
     'aya-public/signed-cancel'(principal: Principal, request: SessionCancelRequest, next: () => Promise<SessionCancelValue | undefined>): Promise<SessionCancelValue | undefined>
+    /** Follow browser-safe records from the deployment-owned Session runtime.
+     * @mode waterfall
+     */
+    'aya-public/signed-follow'(principal: Principal, request: SessionFollowRequest, opening: () => AsyncIterable<SessionFollowFrame>, signal: AbortSignal, next: () => Promise<AsyncIterable<SessionFollowFrame> | undefined>): Promise<AsyncIterable<SessionFollowFrame> | undefined>
   }
   interface Context {
     /** Host Session business API and Remote namespace owner. */
@@ -645,8 +649,17 @@ export class SessionController extends TypertRemoteService {
    *   frames and optional cursorless assistant-stream frames.
    */
   @Remote({ mode: 'stream' })
-  follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame> {
-    return this.webController.follow(request, signal)
+  async *follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame> {
+    const principal = principalOf(this.ctx.invocation)
+    if (principal !== undefined && String(principal.kind) === 'aya-user') {
+      const source = await this.ctx.waterfall('aya-public/signed-follow', principal, request,
+        () => this.webController.follow({ ...request, activate: false }, signal), signal, () => Promise.resolve(undefined))
+      if (source !== undefined) {
+        yield* source
+        return
+      }
+    }
+    yield* this.webController.follow(request, signal)
   }
 
   /**

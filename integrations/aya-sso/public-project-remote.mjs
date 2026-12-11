@@ -20,6 +20,7 @@ export function projectRemoteBindings({root,principal,snapshot,workspaces,bootst
   if(projectModels&&sessionProvision&&role.resource==='global')actions.push('session/modelCatalog')
   if(projectModels&&sessionProvision&&role.resource==='session')actions.push('session/selectModel')
   if((projectText||projectNativeTask)&&projectModels&&sessionProvision&&role.resource==='session')actions.push('session/prompt','session/cancel')
+  if(projectNativeTask&&role.resource==='session')actions.push('event:api-session/status')
   return {...role,actions}
  }
  const bindings=[]

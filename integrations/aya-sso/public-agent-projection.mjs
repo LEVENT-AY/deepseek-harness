@@ -5,6 +5,7 @@ import {isDeepStrictEqual} from 'node:util'
 const obj=x=>!!x&&typeof x==='object'&&!Array.isArray(x)
 const exact=(x,keys)=>obj(x)&&Object.keys(x).every(k=>keys.includes(k))
 const validId=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x)
+const promptRequestId=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const deny=()=>{throw Error('AYA_NATIVE_AGENT_PROJECTION_DENIED')}
 // Session snapshots use JSON objects with different prototypes from the live
 // registry. Compare their exact JSON data, preserving array/schema order.
@@ -66,7 +67,7 @@ export function projectTrustedNativeAgentRequest(options,run,isAgentLoopRequest)
    }else if(runtimeContext){
     if(!hasUser||!exact(m.source,['kind','form','sections'])||m.source.form!=='snapshot'||!Array.isArray(m.source.sections)||m.source.sections.length>16||m.source.sections.some(s=>!exact(s,['name','text'])||typeof s.name!=='string'||!validId(s.name.replaceAll(':','_'))||typeof s.text!=='string'||Buffer.byteLength(s.text)>16384)||m.content.length!==1||m.content[0]?.type!=='text')return deny()
    }else{
-    if(!exact(m.source,['kind'])||m.source.kind!=='user')return deny()
+    if(!exact(m.source,['kind','rpcId'])||m.source.kind!=='user'||m.source.rpcId!==undefined&&(typeof m.source.rpcId!=='string'||!promptRequestId.test(m.source.rpcId)))return deny()
     hasUser=true
    }
   }

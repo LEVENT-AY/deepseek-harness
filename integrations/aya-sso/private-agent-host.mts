@@ -180,7 +180,7 @@ async function stageInputs(ctx,inputs,signal,authorize){
 /** One admitted task; durable Native session resume, exact mounted tools,
  * cancellation, completed turn proof and writer drain before success.
  * The trusted supervisor removes the worker and releases the DB lease. */
-export async function executePrivateNativeHost({admin,openStream,signal,scope,storageKey,prompt,authorize,dispatch,stateRoot,helperHash,profile,maxToolCalls=16,inputs=Array(),downloadPackage,runId}){
+export async function executePrivateNativeHost({admin,openStream,signal,scope,storageKey,prompt,authorize,dispatch,stateRoot,helperHash,profile,maxToolCalls=16,inputs=Array(),downloadPackage,runId,taskId}){
  if(!(signal instanceof AbortSignal)||!id(scope?.sessionId)||!id(scope?.projectId)||!id(scope?.workspaceId)||
   typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>128000||
   typeof authorize!=='function'||typeof dispatch!=='function'||!hash(helperHash)||!profile||
@@ -260,7 +260,7 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
   signal.throwIfAborted()
   if(await authorize()!==true)return deny()
   signal.throwIfAborted()
-  agent.followup(createUserMessage({content:[{type:'text',text:prompt},...imageParts],source:{kind:'user'}}))
+  agent.followup(createUserMessage({content:[{type:'text',text:prompt},...imageParts],source:{kind:'user',...(taskId===undefined?{}:{rpcId:taskId})}}))
   await agent.whenIdle()
   signal.throwIfAborted()
   if(streamError)throw streamError
@@ -288,7 +288,7 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
  * launcher resolves ownership from DB before passing the project storage key.
  * Native persistence opens with read access, never creates or resumes a writer.
  * This is a bounded ordinary-text presentation, not a second transcript. */
-export async function readPrivateNativeHistory({stateRoot,storageKey,scope,signal,authorize}){
+async function readPrivateSession({stateRoot,storageKey,scope,signal,authorize}, project){
  if(!(signal instanceof AbortSignal)||!id(scope?.sessionId)||!id(scope?.projectId)||!id(scope?.workspaceId)||typeof authorize!=='function')return deny()
  signal.throwIfAborted()
  if(await authorize()!==true)return deny()
@@ -306,6 +306,15 @@ export async function readPrivateNativeHistory({stateRoot,storageKey,scope,signa
   const stored=await handle.read(0,8193,{signal})
   if(stored.events.length>8192)return deny()
   const session=Session.fromRestore(scope.sessionId,stored.events,handle.header,handle.inheritedEventCount,stored.eventState)
+  const presentation=project(session)
+  signal.throwIfAborted()
+  if(await authorize()!==true)return deny()
+  return presentation
+ }finally{try{await handle?.close()}finally{await ctx.fiber.dispose()}}
+}
+
+export function readPrivateNativeHistory(options){
+ return readPrivateSession(options,session=>{
   const messages=[]
   let bytes=0
   for(const m of session.deriveMessages().slice().reverse()){
@@ -317,8 +326,68 @@ export async function readPrivateNativeHistory({stateRoot,storageKey,scope,signa
    bytes+=size
    messages.push({role:m.role,text})
   }
-  signal.throwIfAborted()
-  if(await authorize()!==true)return deny()
   return messages.reverse()
- }finally{try{await handle?.close()}finally{await ctx.fiber.dispose()}}
+ })
+}
+
+/** Produce only browser-presentable events from the authoritative log. */
+export function readPrivateNativePresentation(options){
+ return readPrivateSession(options, session=>{
+  const records=[]
+  let bytes=0
+  const text=content=>content.filter(block=>block.type==='text').map(block=>block.text).join('')
+  for(const {type,data,time,surfaceOp} of session.snapshotEvents()){
+   let value, surface
+   const coordinates={turn:data.turn,step:data.step}
+   switch(type){
+    case 'turn/start':
+     value={turn:data.turn}
+     break
+    case 'turn/end':
+     value={turn:data.turn,reason:data.reason.kind==='error'
+      ?{kind:'error',error:{code:'UNKNOWN',message:'Task execution failed'}}
+      :data.reason.kind==='aborted'?{kind:'aborted',reason:{kind:'user'}}
+      :{kind:data.reason.kind}}
+     break
+    case 'step/start':
+    case 'step/end':
+     value=coordinates
+     break
+    case 'user/message': {
+     if(surfaceOp!=='append'||data.source.kind!=='user')continue
+     const body=options.publicPrompt(text(data.content))
+     if(!body.trim())continue
+     const {rpcId}=data.source
+     value={id:data.id,role:'user',source:{kind:'user',...(rpcId?{rpcId}:{})},content:[{type:'text',text:body}]}
+     surface='append'
+     break
+    }
+    case 'assistant/message': {
+     if(surfaceOp!=='append')continue
+     const {id,source,content}=data.message
+     const visible=content.flatMap(block=>block.type==='text'?[{type:'text',text:block.text}]:[])
+     value={...coordinates,stream:[],message:{id,role:'assistant',source:{kind:'model',provider:source.provider,model:source.model},content:visible},...(data.interrupted?{interrupted:true}:{})}
+     surface='append'
+     break
+    }
+    case 'tool/call':
+     value={...coordinates,callId:data.callId,name:data.name,arguments:'{}'}
+     break
+    case 'tool/result': {
+     if(surfaceOp!=='append')continue
+     const {id,toolCallId,isError}=data.message
+     value={...coordinates,message:{id,role:'tool',source:{kind:'tool',callId:toolCallId},toolCallId,isError,content:[]}}
+     surface='append'
+     break
+    }
+    default:
+     continue
+   }
+   const event={type,seq:records.length,time,data:value,...(surface?{surfaceOp:surface}:{})}
+   bytes+=Buffer.byteLength(JSON.stringify(event))
+   if(bytes>1536*1024)return deny()
+   records.push({type:'event',event})
+  }
+  return records
+ })
 }

@@ -22,13 +22,13 @@ export function createNativePolicyClient(env=process.env){
  const key=env.AYA_HARNESS_NATIVE_RUNTIME_KEY
  const base=env.AYA_HARNESS_NATIVE_POLICY_URL
  if(!/^[a-f0-9]{64}$/.test(key??'')||base!=='http://aya-native-policy-internal:3100')throw Error('AYA_NATIVE_RUNTIME_CONFIG')
- async function post(route,body,signal,{timeout=5000,limit=131072,assertion}={}){
+ async function exchange(route,body,signal,{timeout=5000,limit=131072,assertion}={}){
   const payload=JSON.stringify(body)
   const deadline=AbortSignal.timeout(timeout)
   const cancellation=signal?AbortSignal.any([signal,deadline]):deadline
   return new Promise((resolve,reject)=>{
-   const req=request(base+'/api/ai-builder/v5/harness/'+route,{method:'POST',agent:false,signal:cancellation,headers:{Host:'ayasofia.shop','Content-Type':'application/json','Content-Length':Buffer.byteLength(payload),'X-AYA-Native-Runtime-Key':key,...(assertion?{'X-AYA-Harness-Assertion':assertion}:{})}},res=>{
-    if(res.statusCode!==200){res.resume();reject(Error('AYA_NATIVE_POLICY_DENIED'));return}
+   const req=request(base+'/api/ai-builder/v5/harness/'+route,{method:body===undefined?'GET':'POST',agent:false,signal:cancellation,headers:{Host:'ayasofia.shop',...(payload===undefined?{}:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(payload)}),'X-AYA-Native-Runtime-Key':key,...(assertion?{'X-AYA-Harness-Assertion':assertion}:{})}},res=>{
+    if(res.statusCode!==200){res.resume();reject(Object.assign(Error('AYA_NATIVE_POLICY_DENIED'),{status:res.statusCode}));return}
     const chunks=[];let size=0
     res.on('error',reject)
     res.on('aborted',()=>reject(Error('AYA_NATIVE_POLICY_UNAVAILABLE')))
@@ -91,7 +91,7 @@ export function createNativePolicyClient(env=process.env){
    req.on('error',reject);req.end(body)
   })
  }
- return {async policy(identity,signal){return (await post('native-policy',identity,signal)).policy},async projectSnapshot(identity,signal){return (await post('native-project-snapshot',identity,signal)).snapshot},reserve(body,signal){return post('native-reserve',body,signal)},settle(body){return post('native-settle',body)},async runPowerTask(assertion,task,signal){return post('power-task',task,signal,{assertion,timeout:320000,limit:1600*1024})},relay:relayClient}
+ return {async policy(identity,signal){return (await exchange('native-policy',identity,signal)).policy},async projectSnapshot(identity,signal){return (await exchange('native-project-snapshot',identity,signal)).snapshot},reserve(body,signal){return exchange('native-reserve',body,signal)},settle(body){return exchange('native-settle',body)},async runPowerTask(assertion,task,signal){return exchange('power-task',task,signal,{assertion,timeout:320000,limit:1600*1024})},async readPowerPresentation(assertion,sessionId,signal){return exchange('power-task?sessionId='+encodeURIComponent(sessionId),undefined,signal,{assertion,timeout:15000,limit:1600*1024})},relay:relayClient}
 }
 
 /** Bound text-only provider attempts at the final LLM seam. A reservation is

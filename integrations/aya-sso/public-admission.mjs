@@ -1,3 +1,4 @@
+import { EventEmitter, on as eventIterator } from 'node:events'
 import { createPublicKey, randomBytes } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { verifyPublicAssertion } from './public-assertion.mjs'
@@ -224,6 +225,8 @@ export function apply(ctx) {
     })
     if(projectNativeTask){
       const active=new Map()
+      const settled=new EventEmitter({captureRejections:false})
+      settled.setMaxListeners(0)
       ctx.on('aya-public/signed-prompt',async(principal,request,selection,signal,next)=>{
         if(principal.kind!=='aya-user')return next()
         const id=request.sessionId
@@ -241,12 +244,57 @@ export function apply(ctx) {
         const cancellation=new AbortController()
         const run={principal,cancellation}
         active.set(id,run)
+        ctx.emit('api-session/status',id,true)
         try{
           const task={taskId:request.requestId,sessionId:id,model:'harness:'+model.provider+'/'+model.model,prompt:request.content.map(part=>part.text).join(''),deliverFiles:false,files:[]}
           const result=await projectClient.runPowerTask(entry.assertion,task,AbortSignal.any([signal,entry.peer.signal,cancellation.signal]))
           if(result.taskId!==task.taskId||result.state!=='worker-exited')throw denied()
           return {accepted:true}
-        }finally{active.delete(id)}
+        }finally{
+          active.delete(id)
+          settled.emit(id)
+          ctx.emit('api-session/status',id,false)
+        }
+      })
+      ctx.on('aya-public/signed-follow',async(principal,request,opening,signal,next)=>{
+        if(principal.kind!=='aya-user')return next()
+        if(request.address?.kind!=='session')throw denied()
+        const id=request.address.sessionId
+        const entry=peers.get(idOf(principal))
+        if(entry?.peer.principal!==principal)throw denied()
+        const stop=AbortSignal.any([signal,entry.peer.signal])
+        return (async function*(){
+          const updates=eventIterator(settled,id,{signal:stop})
+          const read=async()=>{
+            while(!stop.aborted){
+              await authorize(principal,id)
+              try{
+                const data=await projectClient.readPowerPresentation(entry.assertion,id,stop)
+                if(data.sessionId!==id||!Array.isArray(data.records)||data.records.some((record,index)=>record?.type!=='event'||record.event?.seq!==index))throw denied()
+                return data.records
+              }catch(error){
+                if(error?.status!==409||!active.has(id))throw error
+                await updates.next()
+              }
+            }
+            stop.throwIfAborted()
+          }
+          try{
+            let local
+            for await(const frame of opening()){local=frame;break}
+            if(local?.type!=='snapshot')throw denied()
+            const records=await read()
+            let cursor=records.length-1
+            const lastPrompt=records.findLast(record=>record.event.type==='user/message')
+            yield {type:'snapshot',header:local.header,cursor,records,hasMore:false,...(request.assistantStream===true?{assistantStream:{revision:0}}:{}),projections:{asOfSeq:cursor,values:lastPrompt?{sessionListMetadata:{blank:false,lastPromptAt:lastPrompt.event.time}}:{}}}
+            for await(const _ of updates){
+              const snapshot=await read()
+              if(snapshot.length<cursor+1)throw denied()
+              for(const event of snapshot.slice(cursor+1))yield event
+              cursor=snapshot.length-1
+            }
+          }finally{await updates.return()}
+        })()
       })
       ctx.on('aya-public/signed-cancel',async(principal,request,next)=>{
         if(principal.kind!=='aya-user')return next()
