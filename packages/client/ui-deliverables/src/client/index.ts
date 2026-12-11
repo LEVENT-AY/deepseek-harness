@@ -43,7 +43,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 }
 
 /** Required services for the tail-slot and tab-type registrations and their dictionaries. */
-export const inject = ['slots', 'locale', 'uiConversation', 'remote', 'remote.session', 'sidebarRightTabs', 'sidebarRight', 'configForms']
+export const inject = ['slots', 'locale', 'uiConversation', 'remote', 'remote.session', 'sidebarRightTabs', 'sidebarRight', 'configForms', 'contextMenus']
 
 /**
  * Client plugin body: register the dictionaries, the turn-tail entry, and the comparison tab type.
@@ -77,16 +77,16 @@ export function apply(ctx: ClientContext): void {
         openPresented: (sessionId, seq, index, action, application) => opener.open(sessionId, seq, index, action, application),
         openChanged: (sessionId, seq, index, action, application) => opener.openChanged(sessionId, seq, index, action, application),
         downloadPresented: async (sessionId, path) => {
-            const menus = ctx.contextMenus
-            const menu = menus.resolve({ kind: 'file', value: { sessionId, path } })
-            try {
-              await menu.ready
-              const id = 'file-actions.file/download'
-              if (menu.source.getSnapshot().some(action => action.id === id && !action.disabled)) menu.select(id)
-              else menus.notify(ctx.locale.bind(NS)('presented.downloadError'), false)
-            } finally {
-              menu.dispose()
-            }
+          const menus = ctx.contextMenus
+          const menu = menus.resolve({ kind: 'file', value: { sessionId, path } })
+          try {
+            await menu.ready
+            const id = 'file-actions.file/download'
+            if (menu.source.getSnapshot().some(action => action.id === id && !action.disabled)) menu.select(id)
+            else menus.notify(ctx.locale.bind(NS)('presented.downloadError'), false)
+          } finally {
+            menu.dispose()
+          }
         },
         openChangesReview: (coordinates, index) => {
           ctx.sidebarRight.openResource(changesReviewAddress(coordinates), { params: { index } })
