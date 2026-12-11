@@ -29,6 +29,8 @@ import { LocalBashExecutor } from '@deepseek-ai/dsh-bash-local'
 import { ShellEnvRegistry } from '@deepseek-ai/dsh-shell-env'
 import * as ToolFs from '@deepseek-ai/dsh-tool-fs'
 import * as ToolBash from '@deepseek-ai/dsh-tool-bash'
+import SkillRegistry from '@deepseek-ai/dsh-skill'
+import * as ToolSkill from '@deepseek-ai/dsh-tool-skill'
 import { createNativeAgentRunRouter } from './public-agent-projection.mjs'
 
 const deny=()=>{throw Error('AYA_PRIVATE_NATIVE_HOST_DENIED')}
@@ -94,6 +96,16 @@ export async function mountPrivateNativeWorld(ctx,connection,projectRoot,profile
  const grantedTools=new Set(profile.tools.map(tool=>tool.name))
  await ctx.plugin(ToolFs,{read:true,write:true,edit:grantedTools.has("edit"),applyPatch:grantedTools.has("apply_patch"),readImage:false})
  await ctx.plugin(ToolBash,{enableRunInBackground:false,promoteOnTimeout:false})
+ if(grantedTools.has('skill')){
+  await ctx.plugin(SkillRegistry)
+  ctx.effect(()=>ctx.skills.register({
+   name:'project-file-delivery',
+   source:'bundled',
+   description:'Create, verify, and deliver files from the isolated project workspace.',
+   content:'Verify the file in the project workspace by reading it after creation. When file delivery was requested and the runtime provided a delivery manifest path, list only the verified relative paths in that manifest.',
+  }))
+  await ctx.plugin(ToolSkill)
+ }
  if(profile.packageDownload===true){
   if(typeof downloadPackage!=='function'||!id(runId))return deny()
   ctx.tools.register(defineTool({
