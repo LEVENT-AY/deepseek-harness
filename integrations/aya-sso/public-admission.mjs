@@ -141,22 +141,26 @@ export function apply(ctx) {
       const grants=projectRemoteBindings({root,principal:entry.claim,snapshot,workspaces:rows})
       const project=snapshot?.projects.find(p=>p.workspaceId===request.workspaceId&&grants.some(g=>g.resource.kind==='workspace'&&g.resource.id===p.workspaceId))
       if(!project)throw denied()
-      const sessionId=defaultPowerSessionId(project)
-      // Named reuse only for already authorized sessions. Unnamed retry uses
-      // a stable server-generated ID; multiple new sessions are a later gate.
-      if(request.sessionId!==undefined&&request.sessionId!==sessionId&&!snapshot.sessions.some(s=>s.id===request.sessionId&&s.projectId===project.id&&grants.some(g=>g.resource.kind==='session'&&g.resource.id===s.id)))throw denied()
-      const target=request.sessionId??sessionId
-      if(request.sessionId===sessionId&&!snapshot.sessions.some(s=>s.id===target&&s.projectId===project.id))throw denied()
-      if(rows.some(w=>w.id!==project.workspaceId&&w.sessionIds.includes(target)))throw denied()
-      const known=snapshot.sessions.some(s=>s.id===target&&s.projectId===project.id&&s.state==='active')
-      // Already registered sessions may be reopened without asking native
-      // create to fork a nonblank session. No model or turn capability here.
-      if(known){
-        if(!grants.some(g=>g.resource.kind==='session'&&g.resource.id===target))throw denied()
-        return {sessionId:target,agentPreset:'aya-public-text'}
+      const ownsSession=id=>snapshot.sessions.some(s=>s.id===id&&s.projectId===project.id&&s.state==='active')&&
+        grants.some(g=>g.resource.kind==='session'&&g.resource.id===id)
+      const reopen=sessionId=>({sessionId,agentPreset:'aya-public-text'})
+      if(request.sessionId!==undefined){
+        if(!ownsSession(request.sessionId))throw denied()
+        return reopen(request.sessionId)
       }
-      const created=await create({workspaceId:project.workspaceId,sessionId:target,agentPreset:'aya-public-text'})
-      if(!live()||created.sessionId!==target)throw denied()
+      // Workspace.attachSession prepends the newest session. Reuse a blank
+      // on retries, but let Harness mint the next conversation after a turn.
+      const first=defaultPowerSessionId(project)
+      const signed=projectNativeTask&&principal.identityKind==='account'
+      const latest=signed?rows.find(w=>w.id===project.workspaceId).sessionIds.find(ownsSession):undefined
+      if(latest){
+        const history=await projectClient.readPowerPresentation(entry.assertion,latest,entry.peer.signal)
+        if(!live()||history.sessionId!==latest||!Array.isArray(history.records))throw denied()
+        if(!history.records.some(r=>r.event?.type==='user/message'))return reopen(latest)
+      }else if(ownsSession(first))return reopen(first)
+      if(!latest&&(snapshot.sessions.some(s=>s.id===first)||rows.some(w=>w.id!==project.workspaceId&&w.sessionIds.includes(first))))throw denied()
+      const created=await create({workspaceId:project.workspaceId,...(latest?{}:{sessionId:first}),agentPreset:'aya-public-text'})
+      if(!live()||!created.sessionId||(!latest&&created.sessionId!==first))throw denied()
       await coordinator.registerSession({assertion:entry.assertion,project,sessionId:created.sessionId,signal:entry.peer.signal})
       await entry.projectPending
       await refreshProject(entry,true)
@@ -320,7 +324,7 @@ export function apply(ctx) {
             const records=await read()
             let cursor=records.length-1
             const lastPrompt=records.findLast(record=>record.event.type==='user/message')
-            yield {type:'snapshot',header:local.header,cursor,records,hasMore:false,...(request.assistantStream===true?{assistantStream:{revision:0}}:{}),projections:{asOfSeq:cursor,values:lastPrompt?{sessionListMetadata:{blank:false,lastPromptAt:lastPrompt.event.time}}:{}}}
+            yield {type:'snapshot',header:local.header,cursor,records,hasMore:false,...(request.assistantStream===true?{assistantStream:{revision:0}}:{}),projections:{asOfSeq:cursor,values:{...(typeof local.projections?.values?.title==='string'?{title:local.projections.values.title}:{}),...(lastPrompt?{sessionListMetadata:{blank:false,lastPromptAt:lastPrompt.event.time}}:{})}}}
             for await(const _ of updates){
               const snapshot=await read()
               if(snapshot.length<cursor+1)throw denied()

@@ -1,5 +1,5 @@
 // Read-only native RemoteAccess bindings from an authoritative project snapshot.
-// This is an integration candidate, not registered on the existing public Host.
+// Native session mutations require a fresh, uniquely scoped registration.
 import {admitProjectAction,projectStorageKey} from './public-project-policy.mjs'
 import {join,isAbsolute,resolve} from 'node:path'
 const globalRole=Object.freeze({name:'aya-project-global-read',resource:'global',actions:Object.freeze(['workspace/follow','session/list','session/control'])})
@@ -20,7 +20,7 @@ export function projectRemoteBindings({root,principal,snapshot,workspaces,bootst
   if(projectModels&&sessionProvision&&role.resource==='global')actions.push('session/modelCatalog')
   if(projectModels&&sessionProvision&&role.resource==='session')actions.push('session/selectModel')
   if((projectText||projectNativeTask)&&projectModels&&sessionProvision&&role.resource==='session')actions.push('session/prompt','session/cancel')
-  if(projectNativeTask&&role.resource==='session')actions.push('event:api-session/status')
+  if(projectNativeTask&&role.resource==='session')actions.push('event:api-session/status','session/rename')
   if(projectNativeTask&&principal.identityKind==='account'&&snapshot.fileUpload===true)actions.push('fileUploads/upload')
   return {...role,actions}
  }
