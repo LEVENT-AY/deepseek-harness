@@ -99,7 +99,9 @@ async function hasProviderApiKey(ctx: Context): Promise<boolean> {
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
+    /** @mode waterfall */
     'aya-public/catalog-refresh'(principal: Principal, next: () => Promise<boolean>): Promise<boolean>
+    /** @mode waterfall */
     'aya-public/catalog'(principal: Principal, catalog: ModelCatalog, next: () => Promise<ModelCatalog | undefined>): Promise<ModelCatalog | undefined>
   }
   interface Context {

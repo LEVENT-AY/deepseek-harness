@@ -73,12 +73,6 @@ declare module '@deepseek-ai/cordis' {
      * Undefined preserves the existing text admission path. @mode waterfall
      */
     'aya-public/session-provision'(principal: Principal, request: SessionCreateRequest, create: (request: SessionCreateRequest) => Promise<SessionCreateValue>, next: () => Promise<SessionCreateValue | undefined>): Promise<SessionCreateValue | undefined>
-    /** Refresh deployment-owned routes before building the native catalog.
-     * @mode waterfall
-     */
-    /** Deployment-owned catalog projection.
-     * @mode waterfall
-     */
     /** Deployment-owned model authorization.
      * @mode waterfall
      */
