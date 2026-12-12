@@ -314,7 +314,41 @@ it('logs detached frozen nested metadata without changing the binding value or l
   }
 })
 
+/** Every SDK section of an assembly: the fixed head plus one section per replacement group. */
+function sdkText(assembly: { readonly sections: readonly { readonly name: string; readonly text: string }[] }): string {
+  return assembly.sections
+    .filter(section => (section.name === 'tools:sdk' || section.name.startsWith('tools:sdk/')) && section.text !== '')
+    .map(section => section.text)
+    .join('\n')
+    .trim()
+}
+
 describe('mode-aware wire contribution', () => {
+  it('updates only the changed MCP SDK group and keeps scoped bindings complete', async () => {
+    const { ctx } = await setup()
+    try {
+      registerEcho(ctx, 'mcp__github__load_tools')
+      registerEcho(ctx, 'mcp__other__read')
+      const agent = await stepAgent(ctx)
+      const first = await commitPrompt(ctx, agent.session, agent)
+      const before = new Map(first.sections.map(section => [section.name, section.text]))
+      registerEcho(ctx, 'mcp__github__get_commit')
+      const next = await commitPrompt(ctx, agent.session, agent)
+      const after = new Map(next.sections.map(section => [section.name, section.text]))
+      expect(after.get('tools:sdk')).toBe(before.get('tools:sdk'))
+      expect(after.get('tools:sdk/mcp:other')).toBe(before.get('tools:sdk/mcp:other'))
+      expect(after.get('tools:sdk/mcp:github')).toContain('mcp__github__get_commit')
+      expect(after.get('tools:sdk/mcp:github')).not.toBe(before.get('tools:sdk/mcp:github'))
+      const changed = admittedMessages(next).flatMap(message => message.source.sections ?? [])
+        .filter(section => section.name.startsWith('tools:sdk'))
+        .map(section => section.name)
+      expect(changed).toEqual(['tools:sdk/mcp:github'])
+      expect(sdkText(next)).toContain('mcp__other__read')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('renders the guidance of a tool the root binds in programs while the scope can call it', async () => {
     const { ctx } = await setup()
     ctx.tools.register(defineTool({
@@ -350,7 +384,7 @@ describe('mode-aware wire contribution', () => {
         offers.set(agent, enabled ? ['conditional'] : [])
         const toolStep = ToolStep.capture(ctx.tools, agent)
         const assembly = await systemPrompt.assemble({ scope: agent, toolStep })
-        const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text ?? ''
+        const sdk = sdkText(assembly) ?? ''
         expect(sdk.includes('conditional:')).toBe(enabled)
         runtime.behavior = async (request) => {
           const functions = request.bindings[0]!.functions
@@ -390,7 +424,7 @@ describe('mode-aware wire contribution', () => {
       }))
       expect(registry.bindings(agent, toolStep).map(tool => tool.name)).toEqual(['echo'])
       expect(registry.bindings(agent).map(tool => tool.name)).toEqual(['echo', 'late'])
-      expect((await assembleStep(ctx, agent)).sections.find(section => section.name === 'tools:sdk')?.text).toContain('late:')
+      expect(sdkText(await assembleStep(ctx, agent))).toContain('late:')
       runtime.behavior = async request => printed(Object.keys(request.bindings[0]!.functions).join(','))
       const pinned = await executeCall(ctx, {
         agent, toolStep, signal: testToolSignal, callId: brandString<ToolCallId>('pinned-program'),
@@ -519,11 +553,11 @@ describe('mode-aware wire contribution', () => {
         execute: args => Promise.resolve(args.value),
       }))
       const assembly = await assembleStep(ctx)
-      const sdk = assembly.sections.find(section => section.name === 'tools:sdk')
-      expect(sdk?.text).toContain('template:')
+      const sdk = sdkText(assembly)
+      expect(sdk).toContain('template:')
       const prompt = renderPrompt(assembly)
       expect(prompt).toContain(description)
-      expect(prompt).toContain(sdk!.text)
+      expect(prompt).toContain('declare const tools:')
       expect(prompt).not.toContain('actual-model')
     } finally {
       await ctx.fiber.dispose()
@@ -535,7 +569,7 @@ describe('mode-aware wire contribution', () => {
     registerEcho(ctx)
     const assembly = await systemPrompt.assemble()
     expect(assembly.tools.map(tool => tool.name)).toEqual(['echo'])
-    expect(assembly.sections.some(section => section.name === 'tools:sdk')).toBe(false)
+    expect(sdkText(assembly) !== '').toBe(false)
   })
 
   it("mode 'ptc' contributes exactly [run_code] plus the SDK section declaring the other tools", async () => {
@@ -543,11 +577,11 @@ describe('mode-aware wire contribution', () => {
     registerEcho(ctx)
     const assembly = await assembleStep(ctx)
     expect(assembly.tools.map(tool => tool.name)).toEqual([RUN_CODE_NAME])
-    const sdk = assembly.sections.find(section => section.name === 'tools:sdk')
-    expect(sdk?.text).toContain('declare const tools: {')
-    expect(sdk?.text).toContain('echo: {')
-    expect(sdk?.text).not.toContain('run_code:')
-    expect(sdk?.text).not.toContain('tools.bash(')
+    const sdk = sdkText(assembly)
+    expect(sdk).toContain('declare const tools: {')
+    expect(sdk).toContain('echo: {')
+    expect(sdk).not.toContain('run_code:')
+    expect(sdk).not.toContain('tools.bash(')
   })
 
   it("mode 'ptc' states the run_code-only rule BEFORE the per-tool guidance that names each tool", async () => {
@@ -588,7 +622,7 @@ describe('mode-aware wire contribution', () => {
     })
 
     const assembly = await assembleStep(ctx)
-    const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text
+    const sdk = sdkText(assembly)
 
     expect(sdk).toContain('deep_output: Record<string, JsonValue>;')
     expect(sdk).toContain('deep_output: string | null')
@@ -608,7 +642,7 @@ describe('mode-aware wire contribution', () => {
     }, { prepend: true })
 
     const assembly = await systemPrompt.assemble()
-    expect(assembly.sections.some(section => section.name === 'tools:sdk')).toBe(false)
+    expect(sdkText(assembly) !== '').toBe(false)
     expect(assembly.tools.some(tool => tool.name === RUN_CODE_NAME)).toBe(true)
   })
 
@@ -621,15 +655,15 @@ describe('mode-aware wire contribution', () => {
       const assembly = await next()
       return {
         ...assembly,
-        sections: assembly.sections.map(section => section.name === 'tools:sdk'
-          ? { ...section, text: 'SCOPED SDK' } : section),
+        sections: assembly.sections.map(section => section.name.startsWith('tools:sdk')
+          ? { ...section, text: section.name === 'tools:sdk' ? 'SCOPED SDK' : '' } : section),
       }
     })
 
     const scoped = await assembleStep(ctx, agent)
     const global = await assembleStep(ctx)
-    expect(scoped.sections.find(section => section.name === 'tools:sdk')?.text).toBe('SCOPED SDK')
-    expect(global.sections.find(section => section.name === 'tools:sdk')?.text).toContain('declare const tools:')
+    expect(sdkText(scoped)).toBe('SCOPED SDK')
+    expect(sdkText(global)).toContain('declare const tools:')
   })
 
   it('keeps the run_code transport outside scoped allow-list filtering in mode ptc', async () => {
@@ -642,7 +676,7 @@ describe('mode-aware wire contribution', () => {
 
     const assembly = await assembleStep(ctx, agent)
     expect(assembly.tools.map(tool => tool.name)).toEqual([RUN_CODE_NAME])
-    const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text
+    const sdk = sdkText(assembly)
     expect(sdk).toContain('echo: {')
     expect(sdk).not.toContain('hidden:')
 
@@ -666,7 +700,7 @@ describe('mode-aware wire contribution', () => {
 
     const assembly = await assembleStep(ctx, agent)
     expect(assembly.tools.map(tool => tool.name)).toEqual([RUN_CODE_NAME])
-    const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text
+    const sdk = sdkText(assembly)
     expect(sdk).not.toContain('denied:')
     expect(sdk).toContain('kept: {')
 
@@ -708,7 +742,7 @@ describe('mode-aware wire contribution', () => {
     expect(transports).toHaveLength(1)
     expect(transports[0]?.description).toContain('Execute a TypeScript program')
     expect(assembly.sections.find(section => section.name === 'scoped-note')?.text).toBe('safe note')
-    expect(assembly.sections.find(section => section.name === 'tools:sdk')?.text).toContain('scoped_safe:')
+    expect(sdkText(assembly)).toContain('scoped_safe:')
     expect(assembly.tools.map(tool => tool.name)).toEqual([RUN_CODE_NAME])
     const result = await runCode(ctx, 'return 1', { agent })
     expect(result.content).toEqual([{ type: 'text', text: '(run_code completed with no output)' }])
@@ -753,7 +787,7 @@ describe('mode-aware wire contribution', () => {
     registerEcho(ctx)
     const first = await systemPrompt.assemble()
     const second = await systemPrompt.assemble()
-    const text = (assembly: typeof first) => assembly.sections.find(section => section.name === 'tools:sdk')?.text
+    const text = (assembly: typeof first) => sdkText(assembly)
     expect(text(first)).toBe(text(second))
   })
 
@@ -840,7 +874,7 @@ describe('mode-aware wire contribution', () => {
       expect(schema.parameters).toHaveProperty('required', ['code', 'description'])
       expect(schema.description).not.toContain('BODY of an async function')
       expect(schema.description).toContain('`code`, the program to execute')
-      expect(assembly.sections.find(section => section.name === 'tools:sdk')?.text)
+      expect(sdkText(assembly))
         .not.toContain('the body of an async TypeScript function')
     } finally {
       await ctx.fiber.dispose()
@@ -895,7 +929,7 @@ describe('mode-aware wire contribution', () => {
     expect(assembly.tools).toEqual([])
     expect(admittedMessages(assembly).flatMap(message => message.source.sections ?? []))
       .toContainEqual(expect.objectContaining({ name: 'tools:sdk', state: 'retired' }))
-    expect((await ctx.systemPrompt.assemble()).sections.some(section => section.name === 'tools:sdk')).toBe(false)
+    expect(sdkText(await ctx.systemPrompt.assemble())).toBe('')
     expect(admittedMessages((await ctx.systemPrompt.assemble({ session })))).toEqual([])
   })
 })
@@ -2842,7 +2876,7 @@ describe('the run_code dispatch bridge', () => {
     const registry = mountNativeRoot(ctx)
     expect(registry.getAll().map(tool => projectToolSchema(tool, false)).some(tool => tool.name === RUN_CODE_NAME)).toBe(false)
     const assembly = await ctx.systemPrompt.assemble()
-    expect(assembly.sections.some(section => section.name === 'tools:sdk')).toBe(false)
+    expect(sdkText(assembly) !== '').toBe(false)
   })
   it('denies a model-direct native-tool call under PTC mode as UNKNOWN_TOOL', async () => {
     const ctx = new Context()
@@ -2906,7 +2940,7 @@ describe('per-agent presentation', () => {
 
     const coded = await assembleStep(ctx, agent)
     expect(coded.tools.map(tool => tool.name)).toEqual([RUN_CODE_NAME])
-    expect(coded.sections.find(section => section.name === 'tools:sdk')?.text)
+    expect(sdkText(coded))
       .toContain('echo')
     // Announced surface and callable surface must agree for THIS agent, whose
     // mode is its own rather than the deployment's.
@@ -2923,7 +2957,7 @@ describe('per-agent presentation', () => {
     // and the global view behind it — still sees the native catalog.
     const native = await systemPrompt.assemble()
     expect(native.tools.map(tool => tool.name)).toEqual(['echo'])
-    expect(native.sections.some(section => section.name === 'tools:sdk')).toBe(false)
+    expect(sdkText(native) !== '').toBe(false)
   })
 
   it('inherits a STANDING preset scope\'s mode down the chain, agents beside it unaffected', async () => {
@@ -2985,12 +3019,13 @@ describe('per-agent presentation', () => {
     await commitPrompt(ctx, agent.session, agent)
     const dispose = new PtcToolRegistry(scope.ctx, { name: RUN_CODE_NAME }).mountRoot()
     const overridden = await commitPrompt(ctx, agent.session, agent)
-    expect(overridden.sections.find(section => section.name === 'tools:sdk')?.text).toContain('echo')
+    expect(sdkText(overridden)).toContain('echo')
     dispose()
     mountNativeRoot(scope.ctx)
     const restored = await commitPrompt(ctx, agent.session, agent)
-    expect(restored.sections.find(section => section.name === 'tools:sdk')?.text).toBe('Existing guidance.')
+    expect(sdkText(restored)).toBe('Existing guidance.')
     expect(admittedMessages(restored).flatMap(message => message.source.sections ?? [])
+      .filter(section => section.name === 'tools:sdk' || section.name === 'tools:ptc-only')
       .map(section => [section.name, section.state])).toEqual([['tools:sdk', 'active'], ['tools:ptc-only', 'retired']])
     const settled = await systemPrompt.assemble({ scope: agent, session: agent.session, toolStep: ToolStep.capture(ctx.tools, agent) })
     expect(admittedMessages(settled)).toEqual([])
@@ -3002,7 +3037,7 @@ describe('per-agent presentation', () => {
     const { scope, agent } = await mintAgentScope(ctx)
     const dispose = new PtcToolRegistry(scope.ctx, { name: RUN_CODE_NAME }).mountRoot()
     const before = await commitPrompt(ctx, agent.session, agent)
-    expect(before.sections.find(section => section.name === 'tools:sdk')?.text).toContain('echo')
+    expect(sdkText(before)).toContain('echo')
     dispose()
     mountNativeRoot(scope.ctx)
     const after = await commitPrompt(ctx, agent.session, agent)
@@ -3035,7 +3070,7 @@ describe('per-agent presentation', () => {
 
     const assembly = await systemPrompt.assemble({ scope: agent })
     expect(assembly.tools.map(tool => tool.name)).toEqual(['echo'])
-    expect(assembly.sections.find(section => section.name === 'tools:sdk')?.text).toBe('')
+    expect(sdkText(assembly)).toBe('')
     expect(assembly.sections.find(section => section.name === 'tools:ptc-only')?.text).toBe('')
   })
 

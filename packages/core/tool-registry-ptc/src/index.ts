@@ -8,7 +8,8 @@ import type { ToolDefinition, ToolEnvironmentMode, ToolRegistry, ToolStep } from
 import { ToolEntries, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { errorMessage } from '@deepseek-ai/dsh-error'
 import { createRunCodeTransport, requirePtcRuntime, requireRuntimeLanguage } from './ptc.ts'
-import { renderToolsSdk } from './ts-types.ts'
+import { groupToolSdkSchemas, renderToolSdkGroup, renderToolsSdk, renderToolsSdkHead } from './ts-types.ts'
+import type { ToolSdkGroup } from './ts-types.ts'
 import { Config } from './config.ts'
 import { PtcCalls } from './ptc-calls.ts'
 import { CodeResetFailedError } from './errors.ts'
@@ -46,6 +47,8 @@ export class PtcToolRegistry implements ToolRegistry {
 
   private readonly bindingEntries: ToolEntries
   private readonly stepBindings = new WeakMap<ToolStep, ReadonlyMap<string, ToolDefinition>>()
+  /** Sections registered for each replacement group, so the head inlines the rest. */
+  private readonly groupSections = new Map<string, () => void>()
   private readonly pipeline: ToolExecutionPipeline
   private readonly calls: PtcCalls
   private readonly entry: ProgramTool
@@ -188,9 +191,62 @@ export class PtcToolRegistry implements ToolRegistry {
         name: 'tools:sdk',
         order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK'),
         interpolate: false,
-        text: ({ toolStep }) => toolStep !== undefined && registry.declaredBy(toolStep) ? registry.renderSdk(toolStep) : '',
+        text: ({ toolStep }) => toolStep !== undefined && registry.declaredBy(toolStep) ? registry.renderSdkHead(toolStep) : '',
       })
+      // One section per replacement source: connecting or changing one MCP
+      // server replaces only that server's declarations instead of the whole
+      // SDK block, so a small tool change appends a small update.
+      const syncGroups = (): void => {
+        for (const group of groupToolSdkSchemas(registry.bindings().map(definition => ({
+          ...projectToolSchema(definition, false),
+          output: definition.output.schema,
+        })))) {
+          if (registry.groupSections.has(group.key)) continue
+          const key = group.key
+          registry.groupSections.set(key, ctx.systemPrompt.section({
+            name: `tools:sdk/${key}`,
+            order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK_GROUPS'),
+            interpolate: false,
+            text: ({ toolStep }) => {
+              if (toolStep === undefined || !registry.declaredBy(toolStep)) return ''
+              const group = registry.sdkGroups(toolStep).find(candidate => candidate.key === key)
+              return group === undefined ? '' : renderToolSdkGroup(group)
+            },
+          }))
+        }
+      }
+      syncGroups()
+      yield ctx.on('tools/change', () => { syncGroups() })
     }, 'ptc-tool-registry.root')
+  }
+
+  /**
+   * Group one step's bindings by replacement source. A group changes only when
+   * its own tools change, so its prompt section is replaced on its own.
+   * @param toolStep - model step that declares this registry's entry.
+   * @returns the step's groups in key order.
+   */
+  sdkGroups(toolStep: ToolStep): ToolSdkGroup[] {
+    return groupToolSdkSchemas(this.bindings(toolStep.agent, toolStep).map(definition => ({
+      ...projectToolSchema(definition, false),
+      output: definition.output.schema,
+    })))
+  }
+
+  /**
+   * Render the fixed SDK head: usage instructions and the assembly of the
+   * step's groups, so a group change never rewrites the instructions.
+   * @param toolStep - model step that declares this registry's entry.
+   * @returns the head section text.
+   * @throws ToolContextUnavailableError when no TypeScript runtime is available.
+   */
+  renderSdkHead(toolStep: ToolStep): string {
+    const runtime = this.options.runtime ?? requirePtcRuntime(this.ctx)
+    const groups = this.sdkGroups(toolStep)
+    // A group without its own section yet (an Agent-scoped visibility change
+    // does not emit `tools/change`) stays complete inside the head.
+    const inline = groups.filter(group => !this.groupSections.has(group.key))
+    return renderToolsSdkHead(groups, runtime.programFormat, inline)
   }
 
   private binding(name: string, scope: ScopeKey | undefined, toolStep: ToolStep | undefined): ToolDefinition | undefined {
