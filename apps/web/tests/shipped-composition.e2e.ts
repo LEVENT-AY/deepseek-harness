@@ -665,7 +665,7 @@ it('ships PTC with run_code but without the general workflow SDK binding', async
   try {
     const assembly = await ctx.systemPrompt.assemble({ scope: handle.agent, toolStep: ToolStep.capture(ctx.tools, handle.agent) })
     expect(assembly.tools.map(tool => tool.name)).toEqual([RUN_CODE_NAME])
-    const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text ?? ''
+    const sdk = assembly.sections.filter(section => section.name.startsWith('tools:sdk')).map(section => section.text).join('\n')
     expect(sdk).toContain('  bash: {')
     expect(sdk).not.toContain('  ralph: {')
     expect(sdk).not.toContain('  workflow: {')

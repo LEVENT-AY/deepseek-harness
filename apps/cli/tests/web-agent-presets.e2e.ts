@@ -450,7 +450,7 @@ describe('the shipped Web composition', () => {
     const assembly = await ctx.systemPrompt.assemble({ scope: agent, toolStep: ToolStep.capture(ctx.tools, agent) })
     if (target === 'ptc') {
       // Under a PTC root both Agents declare only run_code; their program bindings must match too.
-      const sdkOf = (sections: typeof assembly.sections) => sections.find(section => section.name === 'tools:sdk')?.text ?? ''
+      const sdkOf = (sections: typeof assembly.sections) => sections.filter(section => section.name.startsWith('tools:sdk')).map(section => section.text).join('\n')
       const directAssembly = await ctx.systemPrompt.assemble({ scope: direct.agent, toolStep: ToolStep.capture(ctx.tools, direct.agent) })
       expect(sdkOf(assembly.sections)).toContain('subagent:')
       expect(sdkOf(assembly.sections)).toContain('subagent_fork:')
@@ -760,7 +760,7 @@ describe('the shipped Web composition', () => {
       expect(assembly.tools.map(tool => tool.name)).toEqual(['run_code'])
       expect(await toolNames(ctx, coded.agent)).not.toContain('str_replace_editor')
       expect(ctx.commands.find(coded.agent, 'goal')).toBeDefined()
-      const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text ?? ''
+      const sdk = assembly.sections.filter(section => section.name.startsWith('tools:sdk')).map(section => section.text).join('\n')
       expect(sdk).not.toContain('str_replace_editor')
       expect(await toolNames(ctx, coded.agent)).toContain('apply_patch')
       expect(sdk).toContain('apply_patch')
@@ -772,7 +772,7 @@ describe('the shipped Web composition', () => {
       const nativeAssembly = await ctx.systemPrompt.assemble({ scope: native.agent, toolStep: ToolStep.capture(ctx.tools, native.agent) })
       expect(nativeAssembly.tools.map(tool => tool.name)).toContain('bash')
       expect(nativeAssembly.tools.map(tool => tool.name)).not.toContain('run_code')
-      expect(nativeAssembly.sections.some(section => section.name === 'tools:sdk')).toBe(false)
+      expect(nativeAssembly.sections.some(section => section.name.startsWith('tools:sdk'))).toBe(false)
     } finally {
       await native.dispose()
       await coded.dispose()

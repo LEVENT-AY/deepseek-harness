@@ -132,9 +132,16 @@ export interface StepToolAssembly {
  * @internal
  */
 export function stepToolNames(assembly: StepToolAssembly): string[] {
-  const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text ?? ''
+  // The SDK section may be split by replacement group (`tools:sdk/<group>`),
+  // so declarations are collected from every SDK section of the step.
+  const sdk = assembly.sections
+    .filter(section => section.name === 'tools:sdk' || section.name.startsWith('tools:sdk/'))
+    .map(section => section.text)
+    .join('\n').trim()
   if (sdk === '') return assembly.tools.map(tool => tool.name).sort()
-  const members = /^interface ToolArgsMap \{\n([\s\S]*?)\n\}$/mu.exec(sdk)?.[1] ?? ''
+  const members = [...sdk.matchAll(/^interface ToolArgsMap(?:\w*) \{\n([\s\S]*?)\n\}$/gmu)]
+    .map(match => match[1] ?? '')
+    .join('\n')
   return [...members.matchAll(/^ {2}("(?:[^"\\]|\\.)*"|[A-Za-z_$][\w$]*)\??: /gmu)]
     .map(([, key = '']) => key.startsWith('"') ? JSON.parse(key) as string : key)
     .sort()

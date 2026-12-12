@@ -19,6 +19,9 @@ export interface ToolSdkSchema extends Readonly<ToolSchema> {
 /** Property names that are valid bare TS identifiers; anything else is quoted. */
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 
+/** A tool name in the MCP namespace: `mcp__<serverName>__<rawName>`. */
+const MCP_NAMESPACE = /^mcp__([A-Za-z0-9_-]+)__/
+
 /** Render an object key: bare when it is a valid identifier, quoted otherwise (every name stays reachable, no aliasing). */
 function renderKey(name: string): string {
   return IDENTIFIER.test(name) ? name : JSON.stringify(name)
@@ -293,6 +296,125 @@ function renderBashExample(schemas: ToolSdkSchema[]): string {
   return ` When no separate \`bash\` schema is supplied, invoke a declared \`bash\` binding inside \`run_code\`:\n\n\`run_code({ code: "${program}", description: "Show current directory" })\``
 }
 
+/** One independently replaceable group of SDK declarations. */
+export interface ToolSdkGroup {
+  /** Stable source key: `mcp:<serverName>` for MCP tools, `builtin` otherwise. */
+  readonly key: string
+  /** Tool schemas of this group in lexicographic name order. */
+  readonly schemas: readonly ToolSdkSchema[]
+}
+
+/**
+ * Derive the replacement group of one tool name. An MCP tool's declarations
+ * change with its server's connection, so every server owns one group; all
+ * other tools share the built-in group.
+ * @param name - registered tool name.
+ * @returns the group key.
+ */
+export function toolSdkGroupKey(name: string): string {
+  const server = MCP_NAMESPACE.exec(name)?.[1]
+  return server === undefined ? 'builtin' : `mcp:${server}`
+}
+
+/** Encode source keys injectively as TypeScript identifier suffixes (including case and punctuation). */
+function groupIdent(key: string): string {
+  return key.replace(/[^A-Za-z0-9]/gu, char => `_${char.codePointAt(0)!.toString(16)}_`)
+}
+
+/** Lexicographic schema order shared by every rendering. */
+function sortedSchemas(schemas: readonly ToolSdkSchema[]): ToolSdkSchema[] {
+  return [...schemas].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+}
+
+/**
+ * Partition schemas by replacement group, each group lexicographically sorted
+ * and groups ordered by key. Grouping by source lets the prompt replace only
+ * the declarations whose source changed.
+ * @param schemas - the tool schemas to declare.
+ * @returns groups in key order.
+ */
+export function groupToolSdkSchemas(schemas: readonly ToolSdkSchema[]): ToolSdkGroup[] {
+  const groups = new Map<string, ToolSdkSchema[]>()
+  for (const schema of schemas) {
+    const key = toolSdkGroupKey(schema.name)
+    const list = groups.get(key)
+    if (list === undefined) groups.set(key, [schema])
+    else list.push(schema)
+  }
+  return [...groups]
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([key, list]) => ({ key, schemas: sortedSchemas(list) }))
+}
+
+/** Argument and output interface members for one schema list. */
+function renderMemberLines(schemas: readonly ToolSdkSchema[]): { argsMembers: string[]; outputMembers: string[] } {
+  const argsMembers: string[] = []
+  const outputMembers: string[] = []
+  for (const schema of schemas) {
+    argsMembers.push(...docLines(schema.description, 1))
+    argsMembers.push(`${pad(1)}${renderKey(schema.name)}: ${jsonSchemaToTs(schema.parameters, 1)};`)
+    // FIXME: Derive program return types from tool-declared adaptations, together with the binding adapter in ptc.ts.
+    const output = schema.name === 'read_image' ? 'Image'
+      : `${schema.name === 'cua' ? 'Image | ' : ''}${jsonSchemaToTs(schema.output, 1)}`
+    outputMembers.push(`${pad(1)}${renderKey(schema.name)}: ${output};`)
+  }
+  return { argsMembers, outputMembers }
+}
+
+/** One interface block; an empty member list renders the empty body. */
+function renderInterface(name: string, members: readonly string[]): string {
+  return `interface ${name} {${members.length > 0 ? `\n${members.join('\n')}\n` : ''}}`
+}
+
+/**
+ * Render one group's declarations as self-contained interfaces. The text is
+ * valid TypeScript on its own, so one prompt section can carry it without any
+ * other group.
+ * @param group - schemas sharing one source.
+ * @returns the group's declaration block.
+ */
+export function renderToolSdkGroup(group: ToolSdkGroup): string {
+  const ident = groupIdent(group.key)
+  const { argsMembers, outputMembers } = renderMemberLines(group.schemas)
+  return [
+    renderInterface(`ToolArgsMap__${ident}`, argsMembers),
+    renderInterface(`ToolOutputMap__${ident}`, outputMembers),
+  ].join('\n\n')
+}
+
+/**
+ * Render the fixed `tools:sdk` head: usage instructions plus the assembly that
+ * merges every given group into the `tools` object. Only the group names appear
+ * here, so the head stays small when one group changes.
+ * @param groups - groups declared for the step.
+ * @param programFormat - Runtime syntax selecting function-body, REPL, or Script instructions and examples.
+ * @param inlineGroups - groups without their own section yet, declared inside the head.
+ * @returns the complete head section text.
+ */
+export function renderToolsSdkHead(groups: readonly ToolSdkGroup[], programFormat: PtcProgramFormat = 'function-body', inlineGroups: readonly ToolSdkGroup[] = []): string {
+  const sorted = sortedSchemas(groups.flatMap(group => group.schemas))
+  const idents = groups.map(group => groupIdent(group.key))
+  const argsMap = idents.length === 0
+    ? 'interface ToolArgsMap {}'
+    : `interface ToolArgsMap extends ${idents.map(ident => `ToolArgsMap__${ident}`).join(', ')} {}`
+  const outputMap = idents.length === 0
+    ? 'interface ToolOutputMap {}'
+    : `interface ToolOutputMap extends ${idents.map(ident => `ToolOutputMap__${ident}`).join(', ')} {}`
+  const declaration = [
+    'declare class Image { private constructor(); readonly attachmentId: string; readonly path: string; readonly width: number; readonly height: number; }',
+    'declare function inspect(...values: unknown[]): void;',
+    ...inlineGroups.map(group => renderToolSdkGroup(group)),
+    argsMap,
+    outputMap,
+    'type ToolName = keyof ToolOutputMap',
+    ['declare class ToolCallError extends Error {', '  readonly name: "ToolCallError";', '  readonly toolName: ToolName;', '}'].join('\n'),
+    ['declare const tools: {', '  [K in ToolName]: (args: ToolArgsMap[K]) => Promise<ToolOutputMap[K]>;', '}'].join('\n'),
+  ].join('\n\n')
+  const jsonValue = 'type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }'
+  const instructions = renderSdkInstructions(programFormat)
+  const programInstructions = renderSdkProgramInstructions()
+  return `${instructions}${renderBashExample(sorted)}\n\n${programInstructions}\n\n\`\`\`ts\n${jsonValue}\n\n${declaration}\n\`\`\``
+}
 /**
  * Render the full `tools:sdk` prompt section: the fixed usage instructions
  * plus one `declare const tools` interface covering every given tool.

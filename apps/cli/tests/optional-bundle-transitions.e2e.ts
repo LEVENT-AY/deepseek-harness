@@ -189,7 +189,7 @@ describe.skipIf(!existsSync(join(root, 'apps/cli/lib/bin.js')))('Official option
     const minimal = await agent('minimal')
     const assembly = await ctx.systemPrompt.assemble({ scope: coded.agent, toolStep: ToolStep.capture(ctx.tools, coded.agent) })
     expect(assembly.tools.map(tool => tool.name)).toEqual(['run_code'])
-    expect(assembly.sections.find(section => section.name === 'tools:sdk')?.text).toContain('session_trace')
+    expect(assembly.sections.filter(section => section.name.startsWith('tools:sdk')).map(section => section.text).join('\n')).toContain('session_trace')
     expect(await names(native.agent)).toContain('session_search')
     expect(await names(minimal.agent)).toContain('session_search')
     await turn(coded.agent, 'Read this session lineage through run_code.', [
