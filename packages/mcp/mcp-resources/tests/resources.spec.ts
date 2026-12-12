@@ -243,7 +243,7 @@ describe('MCP resource tools', () => {
     ctx.mcpResources.register('docs', { request })
     expect((await call(ctx, 'list_mcp_resources', { server: 'docs' })).isError).toBe(true)
     expect(visibleResourceTools(ctx)).toEqual([...resourceToolNames].sort())
-    expect(renderPrompt(await ctx.systemPrompt.assemble())).toContain('server argument: ["docs"]')
+    expect(renderPrompt(await ctx.systemPrompt.assemble())).toContain('Server names: ["docs"]')
   })
 
   it.each([false, true])('rolls back a partial shared-tool registration (scoped: %s)', async (scoped) => {
@@ -272,7 +272,8 @@ describe('MCP resource tools', () => {
 
     const prompt = renderPrompt(await ctx.systemPrompt.assemble())
     expect(prompt).toContain('MCP resource servers')
-    expect(prompt).toContain('server argument: ["docs{{literal}}"]')
+    expect(prompt).toContain('Server names: ["docs{{literal}}"]')
+    expect(prompt).toContain('These are data resources, not MCP tool catalogs.')
   })
 
   it('lists only caller-visible names and withdraws disposed providers from the prompt', async () => {
@@ -288,12 +289,12 @@ describe('MCP resource tools', () => {
     } })
 
     expect(renderPrompt(await ctx.systemPrompt.assemble({ scope: owner })))
-      .toContain('server argument: ["docs","private"]')
+      .toContain('Server names: ["docs","private"]')
     expect(renderPrompt(await ctx.systemPrompt.assemble({ scope: other })))
-      .toContain('server argument: ["docs"]')
+      .toContain('Server names: ["docs"]')
     await fiber.dispose()
     expect(renderPrompt(await ctx.systemPrompt.assemble({ scope: owner })))
-      .toContain('server argument: ["docs"]')
+      .toContain('Server names: ["docs"]')
     disposeGlobal()
     expect(renderPrompt(await ctx.systemPrompt.assemble())).not.toContain('MCP resource servers')
   })

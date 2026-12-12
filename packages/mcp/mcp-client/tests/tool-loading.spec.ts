@@ -101,10 +101,10 @@ it('registers only the loader for an on-demand generation and lists its tools in
   expect(server.loader.size).toBe(3)
   expect(ctx.tools.get('mcp__srv__search')).toBeUndefined()
   expect(ctx.tools.get('mcp__srv__load_tools')?.description)
-    .toBe('Add tools from MCP server srv to your tool list. The system prompt lists them under "On-demand tools from MCP server srv".')
+    .toBe('Add tools from MCP server srv to your tool list. Use exact names from "On-demand tools from MCP server srv"; MCP resource lists are not tool catalogs.')
   expect(server.loader.catalog()).toBe([
     '### On-demand tools from MCP server srv',
-    'These tools are not in your tool list. Before calling one, load it with mcp__srv__load_tools.',
+    'These tools are not in your tool list. Before calling one, load its exact name with mcp__srv__load_tools. To find tools, use this catalog rather than list_mcp_resources or list_mcp_resource_templates; those list data resources. Load all tools needed for one task in one call.',
     '- fetch: Fetch one page by its...\n- ping\n- search: Search the workspace.',
   ].join('\n\n'))
 })
@@ -172,7 +172,7 @@ it('registers loaded tools in the calling agent\'s own scope', async () => {
   await vi.waitFor(() => { expect(server.status.registers(search)).toBe(false) })
 })
 
-it('rejects a load that names no agent, no tool, or a tool the server does not offer', async () => {
+it('loads offered names alongside unknown names and rejects requests with no offered names', async () => {
   const ctx = await host()
   const server = await onDemand(ctx)
   await server.sync([{ name: 'search', inputSchema: object }])
@@ -180,11 +180,17 @@ it('rejects a load that names no agent, no tool, or a tool the server does not o
 
   expect(await load(ctx, undefined, ['search'])).toMatchObject({ isError: true, error: { message: 'mcp__srv__load_tools requires an agent' } })
   expect(await load(ctx, agent, [])).toMatchObject({ isError: true, error: { message: 'mcp__srv__load_tools requires at least one tool name' } })
-  expect(await load(ctx, agent, ['search', 'mcp__srv__search', 'gone'])).toMatchObject({
+  expect(await load(ctx, agent, ['mcp__srv__search', 'gone'])).toMatchObject({
     isError: true,
     error: { message: 'MCP server srv does not offer "mcp__srv__search", "gone"; use names from its on-demand tool list' },
   })
   expect(ctx.tools.get('mcp__srv__search', agent)).toBeUndefined()
+  const mixed = await load(ctx, agent, ['search', 'mcp__srv__search', 'gone'])
+  expect(mixed).toMatchObject({
+    isError: false,
+    value: 'Loaded: mcp__srv__search.\nNot offered: "mcp__srv__search", "gone"; use names from the on-demand tool list.',
+  })
+  expect(ctx.tools.get('mcp__srv__search', agent)).toBeDefined()
 })
 
 it('re-registers loaded tools from each new generation and drops the ones it no longer offers', async () => {
@@ -298,7 +304,7 @@ it('loads and calls an on-demand server\'s tool through the plugin and withdraws
   const prompt = await ctx.systemPrompt.assemble({ scope: agent })
   expect(prompt.sections.map(section => section.text)).toContain([
     '### On-demand tools from MCP server demo',
-    'These tools are not in your tool list. Before calling one, load it with mcp__demo__load_tools.',
+    'These tools are not in your tool list. Before calling one, load its exact name with mcp__demo__load_tools. To find tools, use this catalog rather than list_mcp_resources or list_mcp_resource_templates; those list data resources. Load all tools needed for one task in one call.',
     '- ping: Replies pong.',
   ].join('\n\n'))
   expect(await executeToolFixture(ctx, {

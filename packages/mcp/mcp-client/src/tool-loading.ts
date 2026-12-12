@@ -55,7 +55,7 @@ export class McpToolLoader {
     this.name = publicToolName(serverName, LOADER_RAW_NAME)
     this.tool = defineTool({
       name: this.name,
-      description: `Add tools from MCP server ${serverName} to your tool list. The system prompt lists them under "On-demand tools from MCP server ${serverName}".`,
+      description: `Add tools from MCP server ${serverName} to your tool list. Use exact names from "On-demand tools from MCP server ${serverName}"; MCP resource lists are not tool catalogs.`,
       guidance: { section: `mcp:${serverName}:tools`, order: 'MCP_SERVERS', text: () => this.catalog() },
       parameters: {
         tools: { type: 'array', required: true, items: { type: 'string' }, description: 'Tool names exactly as that list shows them.' },
@@ -118,7 +118,7 @@ export class McpToolLoader {
     })
     return [
       `### On-demand tools from MCP server ${this.serverName}`,
-      `These tools are not in your tool list. Before calling one, load it with ${this.name}.`,
+      `These tools are not in your tool list. Before calling one, load its exact name with ${this.name}. To find tools, use this catalog rather than list_mcp_resources or list_mcp_resource_templates; those list data resources. Load all tools needed for one task in one call.`,
       tools.join('\n'),
     ].join('\n\n')
   }
@@ -131,12 +131,12 @@ export class McpToolLoader {
     return truncateWithoutSplittingSurrogatePair(line, this.descriptionMaxLength - 3) + '...'
   }
 
-  /** Validate every requested name before registering any in the agent's own scope. */
+  /** Load offered names in the agent's own scope, reporting unknown names without discarding valid requests. */
   private load(requested: readonly string[], agent: Agent | undefined): string {
     if (agent === undefined) throw new Error(`${this.name} requires an agent`)
     if (requested.length === 0) throw new Error(`${this.name} requires at least one tool name`)
     const unknown = requested.filter(name => !this.offered.has(name))
-    if (unknown.length > 0) {
+    if (unknown.length === requested.length) {
       throw new Error(`MCP server ${this.serverName} does not offer ${unknown.map(name => `"${name}"`).join(', ')}; use names from its on-demand tool list`)
     }
     let loads = this.loads.get(agent)
@@ -147,6 +147,7 @@ export class McpToolLoader {
     const loaded: string[] = []
     const present: string[] = []
     for (const name of new Set(requested)) {
+      if (!this.offered.has(name)) continue
       // oxlint-disable-next-line typescript/no-non-null-assertion -- every requested name is offered
       const definition = this.offered.get(name)!
       if (loads.registered.has(name)) {
@@ -160,6 +161,7 @@ export class McpToolLoader {
     return [
       ...loaded.length > 0 ? [`Loaded: ${loaded.join(', ')}.`] : [],
       ...present.length > 0 ? [`Already loaded: ${present.join(', ')}.`] : [],
+      ...unknown.length > 0 ? [`Not offered: ${unknown.map(name => `"${name}"`).join(', ')}; use names from the on-demand tool list.`] : [],
     ].join('\n')
   }
 

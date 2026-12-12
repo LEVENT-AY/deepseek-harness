@@ -66,8 +66,8 @@ export class McpResourceRuntime extends Service {
         text: ({ scope }) => {
           const names = [...this.layers.merge(scope, layer => layer.servers).keys()].sort()
           return names.length === 0 ? '' : '## MCP resource servers\n\n'
-            + 'Use list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names '
-            + `as the server argument: ${JSON.stringify(names)}.`
+            + 'These are data resources, not MCP tool catalogs. Use list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource only when the task needs a resource; use an on-demand server catalog and its load_tools for tools. Server names: '
+            + `${JSON.stringify(names)}.`
         },
         retirement: 'The instructions for mcp-resource-servers no longer apply.',
       })

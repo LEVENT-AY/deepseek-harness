@@ -33,7 +33,7 @@ export function registerResourceTools(ctx: Context, request: RequestResource): (
   const dispose = ctx.effect(function* () {
     yield ctx.tools.register(defineTool({
       name: 'list_mcp_resources',
-      description: 'List resources available from an MCP server.',
+      description: 'List data resources available from an MCP server. This is not a tool catalog; use the server\'s load_tools for tools.',
       parameters: listParameters,
       output,
       isConcurrencySafe: () => true,
@@ -43,7 +43,7 @@ export function registerResourceTools(ctx: Context, request: RequestResource): (
     }))
     yield ctx.tools.register(defineTool({
       name: 'list_mcp_resource_templates',
-      description: 'List parameterized resource URI templates from an MCP server.',
+      description: 'List parameterized data-resource URI templates from an MCP server. This is not a tool catalog.',
       parameters: listParameters,
       output,
       isConcurrencySafe: () => true,
