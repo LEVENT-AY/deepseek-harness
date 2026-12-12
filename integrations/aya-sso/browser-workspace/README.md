@@ -1,0 +1,9 @@
+# Browser workspace candidate — alpha.4
+
+Owner-only candidate, not enabled in any production profile. Reuses the native Web plugin slots and the per-Agent tool registry; the browser filesystem adapter is derived from the MIT-licensed dsh-local-file-share (pinned source 5a2133412ef9122834e989b64daa578e464fedf6). No floating manager, no service or container added to production.
+
+Build with node build.mjs. Mount the package at a resolved runtime package path and add its host entry to a test profile only. The native module system serves client.js. Uses the existing webserver's required authentication and owner Peer. The candidate contributes a small inline control to the same New Session row and the session environment panel; it does not replace or patch the existing environment picker.
+
+The browser folder grant is session- and connection-bound. Native tools are registered only in the selected live Agent's scope, using the existing tool pipeline. Writes require explicit browser read/write authorization and a writable native sandbox mode. No remote Shell, no upload of whole folders. File text is sent as ordinary model tool results and may be retained in the session journal. New parent directories, binary editing and unsupported browser fallback are outside this candidate. Reopening a session may require renewed browser authorization. A tab must remain online.
+
+Public/multi-account use is NOT authorized by this package. It requires an account/project-scoped route through the existing signed worker admission and relay, not exposure of this Owner-only bridge. Do not enable it on Public or in the isolated worker. Before promotion, verify the real system folder chooser, session restore, revocation, distinct sessions, native policy and accounting, and proxy prefix/authentication in a real authenticated browser. Configuration-only rollback must remove the package row. Do not change images or deployment manifests until acceptance.
