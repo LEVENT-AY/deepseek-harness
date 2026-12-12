@@ -31,7 +31,7 @@ export function publicWorkspaceBindings(root, principal, workspaces, now=Math.fl
   if(ids.some(id=>typeof id!=='string'||!id)) return []
   const extend=(role,actions)=>execution?{...role,actions:[...role.actions,...actions]}:role
   return [
-    {role:extend(GLOBAL,['session/create','session/modelCatalog']),resource:{kind:'global'}},
+    {role:extend(GLOBAL,['session/create','models/catalog']),resource:{kind:'global'}},
     {role:extend(WORKSPACE,['session/create']),resource:{kind:'workspace',id:workspace.id}},
     ...ids.map(id=>({role:extend(SESSION,['session/create','session/prompt','session/selectModel','session/cancel','session/rename']),resource:{kind:'session',id}})),
   ]

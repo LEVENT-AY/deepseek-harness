@@ -48,7 +48,7 @@ test('session provisioning grants are opt-in and never grant execution',()=>{
 
 test('V28 model metadata and selection only: no execution or tools',()=>{
  const active=bindings({sessionProvision:true,projectModels:true})
- assert.ok(active.some(b=>b.resource.kind==='global'&&b.role.actions.includes('session/modelCatalog')))
+ assert.ok(active.some(b=>b.resource.kind==='global'&&b.role.actions.includes('models/catalog')))
  assert.ok(active.some(b=>b.resource.kind==='session'&&b.role.actions.includes('session/selectModel')))
  assert.ok(active.every(b=>b.resource.kind==='session'||!b.role.actions.includes('session/selectModel')))
  assert.ok(!active.flatMap(b=>b.role.actions).some(a=>['session/prompt','session/cancel','directoryPicker/list','terminal/run'].includes(a)))

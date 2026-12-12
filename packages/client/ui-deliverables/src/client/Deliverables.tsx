@@ -1,6 +1,6 @@
 /** The changed-files card, shown only while the Host serves the turn's summary, and explicitly declared files for a closing turn. */
 import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { Button, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconDownloadOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -12,7 +12,7 @@ import type { ChangesSummaryStore } from './changes-summary.ts'
 import { ChangedFiles } from './ChangedFiles.tsx'
 import { changesForClosing, presentedForClosing, type ChangesTurnData, type PresentedPath } from './turn-deliverables.ts'
 import type { NS } from './locales.ts'
-import { changesSummaryUrl, type ChangesReviewCoordinates } from '../changes.ts'
+import { changesSummaryUrl, type ChangesReviewCoordinates, type ChangesSummary } from '../changes.ts'
 import { presentedFileUrl } from '../presented.ts'
 import { PresentedFileCard } from './PresentedFileCard.tsx'
 import css from './Deliverables.module.css'
@@ -38,6 +38,29 @@ export interface DeliverablesInjected {
   downloadPresented: (sessionId: SessionId, path: string) => Promise<void>
   /** Open one turn's review in the right Sidebar on the file at an index. */
   openChangesReview: (coordinates: ChangesReviewCoordinates, index: number) => void
+}
+
+/** One turn's changed-files card, with its review opener bound to that turn's coordinates. */
+function TurnChangedFiles({ changes, t, sessionId, useChangesDiff, loadChangesDiff, openChangesReview }:
+  Pick<Parameters<typeof ChangedFiles>[0], 't' | 'sessionId' | 'useChangesDiff' | 'loadChangesDiff'> & {
+    readonly changes: ChangesTurnData & ChangesSummary
+    readonly openChangesReview: DeliverablesInjected['openChangesReview']
+  }) {
+  const openReview = useCallback((index: number): void => {
+    openChangesReview({ sessionId, seq: changes.seq, turn: changes.turn }, index)
+  }, [changes.seq, changes.turn, openChangesReview, sessionId])
+  return <ChangedFiles changes={changes} openReview={openReview} t={t} sessionId={sessionId}
+    useChangesDiff={useChangesDiff} loadChangesDiff={loadChangesDiff} />
+}
+
+/** One declared file row, with its preview bound to that file's path. */
+function PresentedFileRow({ file, openFile, ...rest }:
+  Pick<Parameters<typeof PresentedFileCard>[0], 'cwd' | 'phase' | 'host' | 'contextMenuProps' | 'actions' | 't'> & {
+    readonly file: PresentedPath
+    readonly openFile: TurnTailOwnerProps['openFile']
+  }) {
+  const preview = useCallback((): void => { openFile(file.path) }, [file.path, openFile])
+  return <PresentedFileCard file={file} onPreview={preview} {...rest} />
 }
 
 /**
@@ -95,24 +118,23 @@ export function Deliverables({
   useEffect(() => {
     if (host === null) void reloadPresentedHost()
   }, [host, reloadPresentedHost])
+  const retryPresentedHost = useCallback((): void => { void reloadPresentedHost() }, [reloadPresentedHost])
   return <>
-    {changes !== null && <ChangedFiles changes={changes} t={t}
-      sessionId={sessionId} useChangesDiff={useChangesDiff} loadChangesDiff={loadChangesDiff}
-      openReview={(index) => { openChangesReview({ sessionId, seq: changes.seq, turn: changes.turn }, index) }} />}
+    {changes !== null && <TurnChangedFiles changes={changes} t={t} sessionId={sessionId}
+      useChangesDiff={useChangesDiff} loadChangesDiff={loadChangesDiff} openChangesReview={openChangesReview} />}
     {matched.presented.length > 0 && <div
       className={css.root}
       data-after-changes={changes !== null || undefined}
     >
       {host === 'error' && <div className={css.hostStatus}>
         <span>{t('presented.hostError')}</span>
-        <Button size="sm" onClick={() => { void reloadPresentedHost() }}>{t('presented.retry')}</Button>
+        <Button size="sm" onClick={retryPresentedHost}>{t('presented.retry')}</Button>
       </div>}
       {host !== null && host !== 'error' && !host.available && <span className={css.hostStatus}>{t('presented.unavailable')}</span>}
       <div className={css.presented} data-presented-files-row data-single={matched.presented.length === 1 ? true : undefined}>
-        {presented.map(file => <PresentedFileCard key={`${file.seq}:${file.index}`} file={file} cwd={cwd}
+        {presented.map(file => <PresentedFileRow key={`${file.seq}:${file.index}`} file={file} cwd={cwd}
           phase={states[presentedFileUrl(sessionId, file.seq, file.index)]}
-          host={host === 'error' ? null : host} t={t}
-          onPreview={() => { openFile(file.path) }}
+          host={host === 'error' ? null : host} t={t} openFile={openFile}
           contextMenuProps={getTriggerProps({ kind: 'file', value: { sessionId, path: file.path } })}
           actions={<>
             <Button size="sm" aria-label={t('presented.download')} title={t('presented.download')}
