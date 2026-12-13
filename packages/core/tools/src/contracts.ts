@@ -4,6 +4,7 @@ import { ENVIRONMENT_UNAVAILABLE, ENVIRONMENT_UNSUPPORTED, TOOL_CONTEXT_UNAVAILA
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { ToolCallId, ContentBlock, ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { PromptSectionOrderName } from '@deepseek-ai/dsh-system-prompt'
+import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
@@ -48,13 +49,15 @@ export interface ToolGuidance {
    * Section text, or a provider called with the names of the section's tools
    * whose definitions the viewing scope's registrations resolve, in name order.
    */
-  readonly text: string | ((available: readonly string[]) => string)
+  readonly text: string | ((available: readonly string[], scope?: ScopeKey) => string)
   /** Notice for Sessions that saw the section once no registration of it remains. */
   readonly retirement?: string
 }
 
 /** A registered tool: its schema plus the execution function. */
 export interface ToolDefinition extends ToolSchema {
+  /** A scoped on-demand registration remains subject to its loader and explicit name denials. */
+  readonly loadedBy?: string
   /** Mandatory canonical output declaration. */
   readonly output: ToolOutputDefinition
   /**

@@ -78,6 +78,13 @@ class ToolLayer implements ScopeLayer {
     return true
   }
 
+  /** A loader grants its on-demand catalog except for explicitly denied entries. */
+  admitsLoaded(loader: string, name: string): boolean {
+    if (!this.admits(loader)) return false
+    for (const filter of this.restrictions.values()) if (filter.deny?.has(name)) return false
+    return true
+  }
+
   /** Registrations, then included entries, as the viewing scope resolves them. */
   candidates(scope: ScopeKey | undefined): Map<string, ToolCandidate> {
     return collectToolCandidates(this.tools.values(), this.includes.values(), scope)
@@ -161,7 +168,7 @@ export class ToolsService extends Service implements ToolRegistry {
       this.details.include(this.registrations)
       this.loader = defineTool({
         name: 'load_tool_details',
-        description: 'Load detailed signatures for the next step. Request related names together.',
+        description: 'Built-ins only. Load related catalog names together for the next step. MCP tools use their server loader exclusively.',
         parameters: { tools: { type: 'array', required: true, items: { type: 'string' } } },
         output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
         execute: ({ tools }, { agent, signal }) => {
@@ -170,9 +177,11 @@ export class ToolsService extends Service implements ToolRegistry {
           if (!agent || !catalog) throw new Error('No active catalog')
           const selected = new Set(this.details.getAll(agent).map(tool => tool.name))
           const valid = [...new Set(tools)].filter(name => catalog.has(name) && this.registered(name, agent))
-          if (!valid.length) throw new Error('Use exact names from the current catalog')
+          if (!valid.length) throw new Error('Use only built-in catalog names. For MCP use the server loader once, then call the declared tool with its exact argument keys.')
           this.details.set(agent, [...selected, ...valid])
-          return Promise.resolve('Available next step: ' + valid.join(', '))
+          const skipped = tools.filter(name => !valid.includes(name))
+          return Promise.resolve('Available next step: ' + valid.join(', ')
+            + (skipped.length ? '. Outside this catalog: ' + skipped.join(', ') : ''))
         },
       })
       this.register(this.loader)
@@ -194,19 +203,19 @@ export class ToolsService extends Service implements ToolRegistry {
   }
 
   /** Project only model-facing details. Execution and approval use the original step. */
-  modelDefinitions(step: ToolStep, tools: readonly ToolDefinition[]): readonly ToolDefinition[] {
+  modelDefinitions(step: ToolStep, tools: readonly ToolDefinition[], restored?: Iterable<string>): readonly ToolDefinition[] {
     const loader = this.loader
     if (!loader) return tools
     const entry = tools.find(tool => tool === loader || tool.origin === loader)
     if (!entry) return tools
-    const catalog = new Set(tools.filter(tool => this.deferred.has(tool.name)).map(tool => tool.name))
+    const catalog = new Set(tools
+      .filter(tool => this.deferred.has(tool.name) && this.registered(tool.name, step.agent)).map(tool => tool.name))
     if (!catalog.size) return tools.filter(tool => tool !== entry)
     const agent = step.agent
     if (!this.catalogs.has(agent)) {
       const previous = agent.session.requestHeader()?.tools ?? []
-      if (previous.some(tool => tool.name === loader.name)) {
-        this.details.set(agent, previous.map(tool => tool.name).filter(name => catalog.has(name) && this.registered(name, agent)))
-      }
+      const names = previous.some(tool => tool.name === loader.name) ? previous.map(tool => tool.name) : restored
+      if (names) this.details.set(agent, [...names].filter(name => catalog.has(name)))
     }
     this.catalogs.set(agent, catalog)
     const active = new Set(this.details.getAll(agent).map(tool => tool.name))
@@ -271,7 +280,7 @@ export class ToolsService extends Service implements ToolRegistry {
   private guidanceText(tools: readonly ToolDefinition[], guidance: ToolGuidance, context: AssembleContext): string {
     const available = new Set(tools.filter(tool => this.registered(tool.name, context.scope) === tool).map(tool => tool.name))
     if (available.size === 0) return ''
-    return typeof guidance.text === 'string' ? guidance.text : guidance.text([...available].sort())
+    return typeof guidance.text === 'string' ? guidance.text : guidance.text([...available].sort(), context.scope)
   }
 
   /**
@@ -358,6 +367,16 @@ export class ToolsService extends Service implements ToolRegistry {
     return this.layers.effect(this.ctx, layer => layer.restrictions.append(compiled), { label: 'tools.restrict()' })
   }
 
+  /** Check an on-demand name before catalog projection and before registering it. */
+  allowsLoaded(scope: ScopeKey | undefined, loader: string, name: string): boolean {
+    return this.layers.chainLayers(scope).every(layer => layer.admitsLoaded(loader, name))
+  }
+
+  /** Apply the same policy to both direct lookup and enumeration. */
+  private permitsCandidate(scope: ScopeKey | undefined, name: string, candidate: ToolCandidate): boolean {
+    return !('loadedBy' in candidate) || !candidate.loadedBy || this.allowsLoaded(scope, candidate.loadedBy, name)
+  }
+
   /**
    * Resolve the deciding candidates a scope sees. Restrictions across the scope
    * chain intersect over inherited tools; the viewing scope's own contributions
@@ -376,9 +395,12 @@ export class ToolsService extends Service implements ToolRegistry {
       }
       const visible = new Map<string, ToolCandidate>()
       for (const [name, candidate] of inherited) {
-        if (layers.every(layer => layer.admits(name))) visible.set(name, candidate)
+        if (layers.every(layer => layer.admits(name)) && this.permitsCandidate(scope, name, candidate)) visible.set(name, candidate)
       }
-      for (const [name, candidate] of own?.candidates(scope) ?? []) visible.set(name, candidate)
+      for (const [name, candidate] of own?.candidates(scope) ?? []) {
+        if (this.permitsCandidate(scope, name, candidate)) visible.set(name, candidate)
+        else visible.delete(name)
+      }
       return visible
     })
   }
@@ -412,12 +434,12 @@ export class ToolsService extends Service implements ToolRegistry {
       const layers = this.layers.chainLayers(scope)
       const own = this.layers.peek(scope)
       const owned = own?.candidate(name, scope)
-      if (owned !== undefined) return owned
+      if (owned !== undefined) return this.permitsCandidate(scope, name, owned) ? owned : undefined
       if (!layers.every(layer => layer.admits(name))) return undefined
       for (const layer of layers.toReversed()) {
         if (layer === own) continue
         const inherited = layer.candidate(name, scope)
-        if (inherited !== undefined) return inherited
+        if (inherited !== undefined) return this.permitsCandidate(scope, name, inherited) ? inherited : undefined
       }
       return this.layers.global.candidate(name, scope)
     }))

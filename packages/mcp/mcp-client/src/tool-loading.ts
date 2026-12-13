@@ -9,7 +9,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { truncateWithoutSplittingSurrogatePair } from '@deepseek-ai/dsh-output-retention'
-import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
+import { createScope, type Scope, type ScopeKey } from '@deepseek-ai/dsh-scope'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { McpToolRegistrar } from './status.ts'
 import { publicToolName } from './tools.ts'
@@ -56,7 +56,7 @@ export class McpToolLoader {
     this.tool = defineTool({
       name: this.name,
       description: `Add tools from MCP server ${serverName} to your tool list. Use exact names from "On-demand tools from MCP server ${serverName}"; MCP resource lists are not tool catalogs.`,
-      guidance: { section: `mcp:${serverName}:tools`, order: 'MCP_SERVERS', text: () => this.catalog() },
+      guidance: { section: `mcp:${serverName}:tools`, order: 'MCP_SERVERS', text: (_names, scope) => this.catalog(scope) },
       parameters: {
         tools: { type: 'array', required: true, items: { type: 'string' }, description: 'Tool names exactly as that list shows them.' },
       },
@@ -88,10 +88,10 @@ export class McpToolLoader {
    */
   publish(tools: ReadonlyMap<string, ToolDefinition>): () => void {
     const unregister = this.registrar.register(this.ctx, this.tool)
-    this.offered = tools
+    this.offered = new Map([...tools].map(([name, tool]) => [name, { ...tool, loadedBy: this.name }]))
     for (const loads of this.loads.values()) {
       for (const name of loads.names) {
-        const definition = tools.get(name)
+        const definition = this.offered.get(name)
         if (definition === undefined) loads.names.delete(name)
         else this.register(loads, name, definition)
       }
@@ -110,15 +110,18 @@ export class McpToolLoader {
    * Render the system prompt catalog of the published generation, which registers the loader.
    * @returns the catalog, or an empty string when no generation is published.
    */
-  catalog(): string {
+  catalog(scope?: ScopeKey): string {
     if (this.offered.size === 0) return ''
-    const tools = [...this.offered].sort(([a], [b]) => a < b ? -1 : 1).map(([name, definition]) => {
-      const summary = this.summary(definition.description)
-      return summary === '' ? `- ${name}` : `- ${name}: ${summary}`
-    })
+    const tools = [...this.offered]
+      .filter(([, tool]) => this.ctx.tools.allowsLoaded(scope, this.name, tool.name))
+      .sort(([a], [b]) => a < b ? -1 : 1).map(([name, definition]) => {
+        const summary = this.summary(definition.description)
+        return summary === '' ? `- ${name}` : `- ${name}: ${summary}`
+      })
+    if (!tools.length) return ''
     return [
       `### On-demand tools from MCP server ${this.serverName}`,
-      `These tools are not in your tool list. Before calling one, load its exact name with ${this.name}. To find tools, use this catalog rather than list_mcp_resources or list_mcp_resource_templates; those list data resources. Load all tools needed for one task in one call.`,
+      `For missing tools, call ${this.name} once with all needed names below. Next step, use the declared MCP names and exact argument keys directly. No built-in detail lookup. Resource lists are for data only.`,
       tools.join('\n'),
     ].join('\n\n')
   }
@@ -135,7 +138,10 @@ export class McpToolLoader {
   private load(requested: readonly string[], agent: Agent | undefined): string {
     if (agent === undefined) throw new Error(`${this.name} requires an agent`)
     if (requested.length === 0) throw new Error(`${this.name} requires at least one tool name`)
-    const unknown = requested.filter(name => !this.offered.has(name))
+    const unknown = requested.filter((name) => {
+      const tool = this.offered.get(name)
+      return !tool || !this.ctx.tools.allowsLoaded(agent, this.name, tool.name)
+    })
     if (unknown.length === requested.length) {
       throw new Error(`MCP server ${this.serverName} does not offer ${unknown.map(name => `"${name}"`).join(', ')}; use names from its on-demand tool list`)
     }
@@ -147,7 +153,7 @@ export class McpToolLoader {
     const loaded: string[] = []
     const present: string[] = []
     for (const name of new Set(requested)) {
-      if (!this.offered.has(name)) continue
+      if (unknown.includes(name)) continue
       // oxlint-disable-next-line typescript/no-non-null-assertion -- every requested name is offered
       const definition = this.offered.get(name)!
       if (loads.registered.has(name)) {

@@ -4,6 +4,28 @@ import type { ToolSdkSchema } from '@deepseek-ai/dsh-tool-registry-ptc/src/ts-ty
 import type { JsonSchemaNode } from '@deepseek-ai/dsh-tools/src/json-schema.ts'
 import { parameterSchemaSpecToJsonSchema } from '@deepseek-ai/dsh-tools'
 
+it('preserves MCP parameter keys and bounds without mutating the dispatch schema', () => {
+  const parameters = {
+    type: 'object', required: ['owner', 'repo', 'sha'],
+    properties: {
+      owner: { type: 'string', 'x-mcp-header': 'owner' },
+      repo: { type: 'string' },
+      sha: { type: 'string' },
+      page: { type: 'number', minimum: 1, maximum: 100 },
+      'x-key': { type: 'string' },
+    },
+  }
+  const raw = JSON.stringify(parameters)
+  const text = renderToolsSdk([{ name: 'mcp__git__commit', parameters, description: 'Lookup', output: {} }])
+  expect(text).toContain('owner: string;')
+  expect(text).toContain('repo: string;')
+  expect(text).toContain('sha: string;')
+  expect(text).toContain('minimum 1 maximum 100')
+  expect(text).toContain('page?: number;')
+  expect(text).toContain('"x-key"?: string;')
+  expect(JSON.stringify(parameters)).toBe(raw)
+})
+
 describe('jsonSchemaToTs', () => {
   it('maps every unified schema construct', () => {
     const cases: [unknown, string][] = [

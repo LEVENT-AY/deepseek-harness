@@ -16,6 +16,18 @@ import { CodeResetFailedError } from './errors.ts'
 
 const PTC_ONLY_INSTRUCTION = `\`${RUN_CODE_NAME}\` is the only tool you can call directly — a tool call naming any other tool fails. Reach every tool the SDK declares below from inside the program.`
 
+/** PTC headers declare only run_code. Recover successful disclosures from
+ * this Session's log once, intersecting them with current policy in ToolsService. */
+function* disclosedNames(agent: Agent): Iterable<string> {
+  for (const event of agent.session.snapshotEvents()) {
+    if (event.type !== 'tool/ptc-dispatch' || event.data.isError || event.data.name !== 'load_tool_details') continue
+    const args = event.data.arguments
+    if (args && typeof args === 'object' && 'tools' in args && Array.isArray(args.tools)) {
+      for (const name of args.tools) if (typeof name === 'string') yield name
+    }
+  }
+}
+
 const offersBinding = Symbol('PTC SDK binding lookup')
 interface ProgramTool extends ToolDefinition {
   [offersBinding]?: (definition: ToolDefinition, agent: Agent) => boolean
@@ -141,7 +153,8 @@ export class PtcToolRegistry implements ToolRegistry {
    */
   renderSdk(toolStep: ToolStep): string {
     const runtime = this.options.runtime ?? requirePtcRuntime(this.ctx)
-    return renderToolsSdk(this.ctx.tools.modelDefinitions(toolStep, this.bindings(toolStep.agent, toolStep)).map(definition => ({
+    const bindings = this.bindings(toolStep.agent, toolStep)
+    return renderToolsSdk(this.ctx.tools.modelDefinitions(toolStep, bindings, disclosedNames(toolStep.agent)).map(definition => ({
       ...projectToolSchema(definition, false),
       output: definition.output.schema,
     })), runtime.programFormat)
@@ -227,7 +240,8 @@ export class PtcToolRegistry implements ToolRegistry {
    * @returns the step's groups in key order.
    */
   sdkGroups(toolStep: ToolStep): ToolSdkGroup[] {
-    return groupToolSdkSchemas(this.ctx.tools.modelDefinitions(toolStep, this.bindings(toolStep.agent, toolStep)).map(definition => ({
+    const bindings = this.bindings(toolStep.agent, toolStep)
+    return groupToolSdkSchemas(this.ctx.tools.modelDefinitions(toolStep, bindings, disclosedNames(toolStep.agent)).map(definition => ({
       ...projectToolSchema(definition, false),
       output: definition.output.schema,
     })), name => this.ctx.tools.isProgressive(name))

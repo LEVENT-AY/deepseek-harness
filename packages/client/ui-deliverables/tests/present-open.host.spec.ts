@@ -174,10 +174,12 @@ describe('Presented workspace file native open route', () => {
   })
 
   it('honors cancellation before lookup', async () => {
-    const { open, readEvent } = await fixture()
+    const { open, readEvent, opener } = await fixture()
     const controller = new AbortController()
     controller.abort(new Error('cancelled'))
-    await expect(open(undefined, controller.signal)).rejects.toThrow('cancelled')
+    // The shared route rejects a cancelled request before reaching the native opener.
+    expect((await open(undefined, controller.signal)).status).toBe(401)
+    expect(opener).not.toHaveBeenCalled()
     expect(readEvent).not.toHaveBeenCalled()
   })
 

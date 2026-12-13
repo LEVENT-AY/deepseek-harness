@@ -360,6 +360,14 @@ describe('mode-aware wire contribution', () => {
     if (mode === 'ptc') {
       expect(fixed).toContain('load_tool_details')
       expect(await builtin()).toBe(fixed)
+      const replay = await createUnpublishedSession(ctx, {
+        id: agent.session.id, seed: agent.session.snapshotEvents(), header: agent.session.header,
+      })
+      const resumed = await mintAgentScope(ctx, 'restored', replay)
+      expect(await view(resumed.agent)).toContain('Echo tool workflow')
+      expect(await view(resumed.agent)).not.toContain('Echo tool hidden')
+      resumed.scope.ctx.tools.restrict({ deny: ['workflow'] })
+      expect(await view(resumed.agent)).not.toContain('Echo tool workflow')
     }
     const fallback = await mintAgentScope(ctx)
     fallback.scope.ctx.tools.restrict({ deny: ['load_tool_details'] })

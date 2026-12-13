@@ -267,6 +267,7 @@ function renderSdkProgramInstructions(): string {
 - Call tools as \`await tools.name(args)\` — quoted access for exotic names: \`tools["my-tool"](args)\`. Every call resolves to its declared value, which may be an Image. Tool arguments must be lossless JSON.
 - A FAILED tool call rejects with \`ToolCallError\`, whose \`toolName\` identifies the failed tool and whose \`message\` is human-readable — \`try/catch\` it to handle and continue.
 - Independent read-only calls MAY overlap under \`Promise.all\` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with \`await\`.
+- After loading, use the latest argument declarations. Skip lookups for information already given. Chain related reads in one program where possible: pass selected fields from the first result to the next call, then inspect the requested facts.
 - Show selected values and images with \`inspect(...values)\`; every other intermediate result stays out of the conversation, so extract just what you need.
 - Inspecting a tool result directly shows the text that tool call returns; for example, \`inspect(await tools.read({ file_path: 'README.md' }))\` prints its line-numbered content.
 
@@ -346,13 +347,48 @@ export function groupToolSdkSchemas(schemas: readonly ToolSdkSchema[], isProgres
     .map(([key, list]) => ({ key, schemas: sortedSchemas(list) }))
 }
 
+/**
+ * MCP servers may attach transport metadata and constraints outside the
+ * canonical schema dialect. Project only schema nodes, never property names
+ * or example data. Keep numeric bounds in docs and leave validation untouched.
+ */
+function argumentType(schema: ToolSdkSchema): string {
+  const original = jsonSchemaToTs(schema.parameters, 1)
+  if (original !== 'unknown' || !MCP_NAMESPACE.test(schema.name)) return original
+  try {
+    const copy: unknown = structuredClone(schema.parameters)
+    const stack = [copy]
+    const seen = new Set<object>()
+    while (stack.length) {
+      const node = stack.pop()
+      if (!node || typeof node !== 'object' || seen.has(node)) continue
+      seen.add(node)
+      const record = node as Record<string, unknown>
+      for (const key of Object.keys(record)) {
+        if (key.startsWith('x-') || key === '$schema') Reflect.deleteProperty(record, key)
+        if ((key === 'minimum' || key === 'maximum') && typeof record[key] === 'number'
+          && (record.type === 'number' || record.type === 'integer')) {
+          record.description = [record.description, key + ' ' + String(record[key])].filter(Boolean).join(' ')
+          Reflect.deleteProperty(record, key)
+        }
+      }
+      if (record.properties && typeof record.properties === 'object') stack.push(...Object.values(record.properties))
+      if (Array.isArray(record.oneOf)) stack.push(...record.oneOf)
+      if (record.items) stack.push(record.items)
+    }
+    return jsonSchemaToTs(copy, 1)
+  } catch {
+    return original
+  }
+}
+
 /** Argument and output interface members for one schema list. */
 function renderMemberLines(schemas: readonly ToolSdkSchema[]): { argsMembers: string[]; outputMembers: string[] } {
   const argsMembers: string[] = []
   const outputMembers: string[] = []
   for (const schema of schemas) {
     argsMembers.push(...docLines(schema.description, 1))
-    argsMembers.push(`${pad(1)}${renderKey(schema.name)}: ${jsonSchemaToTs(schema.parameters, 1)};`)
+    argsMembers.push(`${pad(1)}${renderKey(schema.name)}: ${argumentType(schema)};`)
     // FIXME: Derive program return types from tool-declared adaptations, together with the binding adapter in ptc.ts.
     const output = schema.name === 'read_image' ? 'Image'
       : `${schema.name === 'cua' ? 'Image | ' : ''}${jsonSchemaToTs(schema.output, 1)}`
@@ -429,19 +465,10 @@ export function renderToolsSdkHead(groups: readonly ToolSdkGroup[], programForma
  * @returns the complete section text.
  */
 export function renderToolsSdk(schemas: readonly ToolSdkSchema[], programFormat: PtcProgramFormat = 'function-body'): string {
-  const sorted = [...schemas].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-  const argsMembers: string[] = []
-  const outputMembers: string[] = []
-  for (const schema of sorted) {
-    argsMembers.push(...docLines(schema.description, 1))
-    argsMembers.push(`${pad(1)}${renderKey(schema.name)}: ${jsonSchemaToTs(schema.parameters, 1)};`)
-    // FIXME: Derive program return types from tool-declared adaptations, together with the binding adapter in ptc.ts.
-    const output = schema.name === 'read_image' ? 'Image'
-      : `${schema.name === 'cua' ? 'Image | ' : ''}${jsonSchemaToTs(schema.output, 1)}`
-    outputMembers.push(`${pad(1)}${renderKey(schema.name)}: ${output};`)
-  }
-  const argsMap = `interface ToolArgsMap {${argsMembers.length > 0 ? `\n${argsMembers.join('\n')}\n` : ''}}`
-  const outputMap = `interface ToolOutputMap {${outputMembers.length > 0 ? `\n${outputMembers.join('\n')}\n` : ''}}`
+  const sorted = sortedSchemas(schemas)
+  const { argsMembers, outputMembers } = renderMemberLines(sorted)
+  const argsMap = renderInterface('ToolArgsMap', argsMembers)
+  const outputMap = renderInterface('ToolOutputMap', outputMembers)
   const declaration = [
     'declare class Image { private constructor(); readonly attachmentId: string; readonly path: string; readonly width: number; readonly height: number; }',
     'declare function inspect(...values: unknown[]): void;',

@@ -104,9 +104,26 @@ it('registers only the loader for an on-demand generation and lists its tools in
     .toBe('Add tools from MCP server srv to your tool list. Use exact names from "On-demand tools from MCP server srv"; MCP resource lists are not tool catalogs.')
   expect(server.loader.catalog()).toBe([
     '### On-demand tools from MCP server srv',
-    'These tools are not in your tool list. Before calling one, load its exact name with mcp__srv__load_tools. To find tools, use this catalog rather than list_mcp_resources or list_mcp_resource_templates; those list data resources. Load all tools needed for one task in one call.',
+    'For missing tools, call mcp__srv__load_tools once with all needed names below. Next step, use the declared MCP names and exact argument keys directly. No built-in detail lookup. Resource lists are for data only.',
     '- fetch: Fetch one page by its...\n- ping\n- search: Search the workspace.',
   ].join('\n\n'))
+})
+
+it('applies live denials to catalog, mixed loading, resolution and dispatch', async () => {
+  const ctx = await host()
+  const server = await onDemand(ctx)
+  await server.sync([{ name: 'search', inputSchema: object }, { name: 'fetch', inputSchema: object }])
+  const { agent, scope } = await createAgent(ctx)
+  scope.ctx.tools.restrict({ deny: ['mcp__srv__fetch'] })
+  expect(server.loader.catalog(agent)).not.toContain('fetch')
+  expect(await load(ctx, agent, ['search', 'fetch'])).toMatchObject({ isError: false })
+  expect(ctx.tools.get('mcp__srv__fetch', agent)).toBeUndefined()
+  expect(ctx.tools.get('mcp__srv__search', agent)).toBeDefined()
+  scope.ctx.tools.restrict({ deny: ['mcp__srv__search'] })
+  expect(ctx.tools.getAll(agent).some(tool => tool.name === 'mcp__srv__search')).toBe(false)
+  expect(await executeToolFixture(ctx, {
+    name: 'mcp__srv__search', arguments: {}, callId: ToolCallId('blocked'), signal: new AbortController().signal, agent,
+  })).toMatchObject({ isError: true })
 })
 
 it('omits the catalog while no generation is published', async () => {
@@ -304,7 +321,7 @@ it('loads and calls an on-demand server\'s tool through the plugin and withdraws
   const prompt = await ctx.systemPrompt.assemble({ scope: agent })
   expect(prompt.sections.map(section => section.text)).toContain([
     '### On-demand tools from MCP server demo',
-    'These tools are not in your tool list. Before calling one, load its exact name with mcp__demo__load_tools. To find tools, use this catalog rather than list_mcp_resources or list_mcp_resource_templates; those list data resources. Load all tools needed for one task in one call.',
+    'For missing tools, call mcp__demo__load_tools once with all needed names below. Next step, use the declared MCP names and exact argument keys directly. No built-in detail lookup. Resource lists are for data only.',
     '- ping: Replies pong.',
   ].join('\n\n'))
   expect(await executeToolFixture(ctx, {
