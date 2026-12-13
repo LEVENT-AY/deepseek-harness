@@ -32,6 +32,7 @@ import * as ToolBash from '@deepseek-ai/dsh-tool-bash'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import * as ToolSkill from '@deepseek-ai/dsh-tool-skill'
 import { createNativeAgentRunRouter } from './public-agent-projection.mjs'
+import { publicPromptSections } from './public-session-policy.mjs'
 
 const deny=()=>{throw Error('AYA_PRIVATE_NATIVE_HOST_DENIED')}
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x)
@@ -180,7 +181,7 @@ async function stageInputs(ctx,inputs,signal,authorize){
 /** One admitted task; durable Native session resume, exact mounted tools,
  * cancellation, completed turn proof and writer drain before success.
  * The trusted supervisor removes the worker and releases the DB lease. */
-export async function executePrivateNativeHost({admin,openStream,signal,scope,storageKey,prompt,authorize,dispatch,stateRoot,helperHash,profile,maxToolCalls=16,inputs=Array(),downloadPackage,runId,taskId,optionalManifest}){
+export async function executePrivateNativeHost({admin,openStream,signal,scope,storageKey,prompt,authorize,dispatch,stateRoot,helperHash,profile,maxToolCalls=16,policyPrompts,inputs=Array(),downloadPackage,runId,taskId,optionalManifest}){
  if(!(signal instanceof AbortSignal)||!id(scope?.sessionId)||!id(scope?.projectId)||!id(scope?.workspaceId)||
   typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>128000||
   typeof authorize!=='function'||typeof dispatch!=='function'||!hash(helperHash)||!profile||
@@ -199,6 +200,16 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
  try{
   await connection.ready
   await mountPrivateNativeWorld(ctx,connection,projectRoot,pinned,downloadPackage,runId)
+  if(policyPrompts!==undefined){
+   if(typeof policyPrompts!=='function')return deny()
+   ctx.on('system-prompt/assemble',async(_assembly,context,next)=>{
+    const current=await next()
+    context.signal?.throwIfAborted()
+    if(!context.session||await authorize()!==true)return deny()
+    const policy=await policyPrompts()
+    return {...current,sections:[...current.sections.filter(s=>s.name!=='aya:global'&&s.name!=='aya:plan'),...publicPromptSections(policy)]}
+   })
+  }
   const imageParts=[],documentFiles=[]
   for(const file of files){
    const ext=file.name.split('.').at(-1)

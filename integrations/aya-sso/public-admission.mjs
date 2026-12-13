@@ -367,7 +367,7 @@ export function apply(ctx) {
         const identity=await resolveProjectIdentity(sessionId)
         if(!identity)throw denied()
         const policy=await projectClient.policy({kind:identity.kind,id:identity.id},signal)
-        if(policy?.plan!==identity.plan||!Number.isSafeInteger(policy.maxOutputTokens)||policy.maxOutputTokens<1||policy.maxOutputTokens>1024)throw denied()
+        if(policy?.plan!==identity.plan||!Number.isSafeInteger(policy.maxOutputTokens)||policy.maxOutputTokens<1||policy.maxOutputTokens>32768)throw denied()
         return policy.maxOutputTokens
       })
     }

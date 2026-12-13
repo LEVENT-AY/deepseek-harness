@@ -8,7 +8,7 @@ export function sanitizeRelayCatalog(rows){
  if(!Array.isArray(rows)||rows.length>64)throw Error('AYA_NATIVE_CATALOG_INVALID')
  const seen=new Set(),models=[]
  for(const m of rows){
-  if(!validRoute(m?.provider,m?.id)||typeof m.name!=='string'||!m.name.length||m.name.length>100||!Number.isSafeInteger(m.context?.contextWindow)||m.context.contextWindow<1||!Number.isSafeInteger(m.defaultMaxTokens)||m.defaultMaxTokens<1||m.defaultMaxTokens>1024||!Array.isArray(m.inputModalities)||!m.inputModalities.includes('text'))continue
+  if(!validRoute(m?.provider,m?.id)||typeof m.name!=='string'||!m.name.length||m.name.length>100||!Number.isSafeInteger(m.context?.contextWindow)||m.context.contextWindow<1||!Number.isSafeInteger(m.defaultMaxTokens)||m.defaultMaxTokens<1||m.defaultMaxTokens>32768||!Array.isArray(m.inputModalities)||!m.inputModalities.includes('text'))continue
   const key=m.provider+'/'+m.id
   if(seen.has(key))throw Error('AYA_NATIVE_CATALOG_INVALID')
   seen.add(key)
@@ -122,7 +122,7 @@ export function describePublicAttempt(options,identity){
  * credential references, provider endpoints, or arbitrary options. */
 export function relayPayload(attempt,reservationId,options){
  if(typeof reservationId!=='string'||!/^[a-f0-9]{64}$/.test(reservationId))throw Error('AYA_NATIVE_RESERVATION_DENIED')
- if(attempt.model!=='harness:'+options.provider+'/'+options.model||attempt.maxOutputTokens!==options.maxTokens||options.maxTokens>1024)throw Error('AYA_NATIVE_RELAY_DENIED')
+ if(attempt.model!=='harness:'+options.provider+'/'+options.model||attempt.maxOutputTokens!==options.maxTokens||options.maxTokens>32768)throw Error('AYA_NATIVE_RELAY_DENIED')
  return {kind:attempt.kind,id:attempt.id,reservationId,provider:options.provider,model:options.model,maxTokens:options.maxTokens,...(attempt.projectScope?{projectScope:attempt.projectScope}:{}),
   ...(options.system===undefined?{}:{system:options.system}),
   messages:options.messages.map(m=>({role:m.role,content:typeof m.content==='string'?[{type:'text',text:m.content}]:m.content.map(b=>({type:b.type,text:b.text}))}))}
@@ -182,10 +182,10 @@ export function installPublicExecution(ctx,resolveIdentity,client,{projectText=f
  ctx.on('llm/stream',async function* (options,next){
   const identity=await resolveIdentity(options.sessionId)
   if(projectText&&(!identity?.projectScope||identity.projectScope.sessionId!==options.sessionId))throw Error('AYA_NATIVE_SESSION_DENIED')
-  const attempt=describePublicAttempt(options,identity)
+  let attempt=describePublicAttempt(options,identity)
   const key=JSON.stringify([attempt.kind,attempt.id])
   const policy=await client.policy({kind:attempt.kind,id:attempt.id},options.signal)
-  if(!policy||!Array.isArray(policy.models)||!policy.models.includes(attempt.model)||attempt.maxOutputTokens>policy.maxOutputTokens||!Number.isSafeInteger(policy.maxConcurrentTurns)||policy.maxConcurrentTurns<1||policy.maxConcurrentTurns>16)throw Error('AYA_NATIVE_POLICY_DENIED')
+  if(!policy||!Array.isArray(policy.models)||!policy.models.includes(attempt.model)||(!client.relay&&attempt.maxOutputTokens>policy.maxOutputTokens)||!Number.isSafeInteger(policy.maxConcurrentTurns)||policy.maxConcurrentTurns<1||policy.maxConcurrentTurns>16)throw Error('AYA_NATIVE_POLICY_DENIED')
   if((active.get(key)??0)>=policy.maxConcurrentTurns)throw Error('AYA_NATIVE_CONCURRENCY_LIMIT')
   active.set(key,(active.get(key)??0)+1)
   try{
@@ -193,8 +193,20 @@ export function installPublicExecution(ctx,resolveIdentity,client,{projectText=f
    // A trusted per-attempt ID binds the atomic durable quota reservation.
    // Never retry a provider dispatch after an ambiguous reservation response.
    const attemptId=randomBytes(32).toString('hex')
-   const result=await client.reserve({...attempt,attemptId},options.signal)
-   if(result?.ok!==true||result.reserved!==attempt.inputTokens+attempt.maxOutputTokens||result.reservationId!==attemptId)throw Error('AYA_NATIVE_RESERVATION_DENIED')
+   if(client.relay){
+    const info=await registry.adapter.resolveModel(options.provider,options.model,options.signal)
+    const cap=Math.min(attempt.maxOutputTokens,policy.maxOutputTokens,info.defaultMaxTokens,info.context.contextWindow-attempt.inputTokens)
+    if(!Number.isSafeInteger(cap)||cap<1)throw Error('AYA_NATIVE_OUTPUT_LIMIT')
+    attempt={...attempt,maxOutputTokens:cap}
+   }
+   const result=await client.reserve({...attempt,attemptId,...(client.relay?{fitOutput:true}:{})},options.signal)
+   if(result?.ok!==true||result.reservationId!==attemptId)throw Error('AYA_NATIVE_RESERVATION_DENIED')
+   if(client.relay){
+    const cap=result.maxOutputTokens
+    if(!Number.isSafeInteger(cap)||cap<1||cap>attempt.maxOutputTokens||result.reserved!==attempt.inputTokens+cap)throw Error('AYA_NATIVE_RESERVATION_DENIED')
+    attempt={...attempt,maxOutputTokens:cap}
+    options={...options,maxTokens:cap}
+   }else if(result.reserved!==attempt.inputTokens+attempt.maxOutputTokens)throw Error('AYA_NATIVE_RESERVATION_DENIED')
    options.signal?.throwIfAborted()
    let actual,ambiguous=false,finished=false
    const reservationId=result.reservationId

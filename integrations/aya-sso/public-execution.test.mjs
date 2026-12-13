@@ -87,7 +87,7 @@ const relayModel={provider:'sensenova',id:relayRequest.model,name:'Flash Lite',c
 let catalogRows=[relayModel],catalogBroken=false
 const relayClient={
  async policy(){return {models:[relayAttempt.model],maxOutputTokens:128,maxConcurrentTurns:1}},
- async reserve(a){return {ok:true,reserved:a.inputTokens+a.maxOutputTokens,reservationId:a.attemptId}},
+ async reserve(a){assert.equal(a.fitOutput,true);return {ok:true,reserved:a.inputTokens+a.maxOutputTokens,reservationId:a.attemptId,maxOutputTokens:a.maxOutputTokens}},
  async settle(){settled++},
  relay:{async catalog(){catalogCalls++;if(catalogBroken)throw Error('offline');return catalogRows},async *stream(a,id,options){dispatches++;assert.match(id,/^[a-f0-9]{64}$/);assert.deepEqual(relayPayload(a,id,options),{...body,reservationId:id});yield {type:'finish',reason:{kind:'stop'}}}}
 }
@@ -104,6 +104,11 @@ try{
  for await(const c of relayHook(relayRequest,()=>{throw Error('direct provider fallback')}))chunks.push(c)
  assert.deepEqual(chunks,[{type:'finish',reason:{kind:'stop'}}])
  assert.equal(dispatches,1);assert.equal(settled,0)
+ const oldReserve=relayClient.reserve,oldStream=relayClient.relay.stream
+ relayClient.reserve=async a=>({ok:true,reserved:a.inputTokens+64,reservationId:a.attemptId,maxOutputTokens:64})
+ relayClient.relay.stream=async function*(a,id,options){assert.equal(a.maxOutputTokens,64);assert.equal(options.maxTokens,64);assert.equal(relayPayload(a,id,options).maxTokens,64);yield {type:'finish',reason:{kind:'max-tokens'}}}
+ for await(const c of relayHook(relayRequest,()=>{throw Error('fallback')})){assert.equal(c.reason?.kind,'max-tokens')}
+ relayClient.reserve=oldReserve;relayClient.relay.stream=oldStream
  const custom={...relayModel,provider:'custom',id:'vendor/model-v2',name:'Custom'}
  catalogRows=[relayModel,custom];await registry.refresh()
  assert.deepEqual(registered,['custom','sensenova']);assert.equal(replacements,1)
@@ -117,6 +122,7 @@ try{
  catalogBroken=true;await assert.rejects(registry.refresh(),/offline/);assert.deepEqual(registered,[])
  await assert.rejects(adapter.resolveModel('custom',custom.id),/MODEL_DENIED/)
  catalogBroken=false;await registry.refresh();assert.deepEqual(registered,['custom'])
+ assert.equal(sanitizeRelayCatalog([{...custom,defaultMaxTokens:8192}])[0].defaultMaxTokens,8192)
  assert.throws(()=>sanitizeRelayCatalog([custom,custom]),/CATALOG_INVALID/)
  assert.deepEqual(sanitizeRelayCatalog([{...custom,id:'https://bad'}]),[])
  assert.equal(sanitizeRelayCatalog([{...custom,apiKey:'never-forward'}])[0].apiKey,undefined)
