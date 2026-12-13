@@ -141,7 +141,7 @@ export class PtcToolRegistry implements ToolRegistry {
    */
   renderSdk(toolStep: ToolStep): string {
     const runtime = this.options.runtime ?? requirePtcRuntime(this.ctx)
-    return renderToolsSdk(this.bindings(toolStep.agent, toolStep).map(definition => ({
+    return renderToolsSdk(this.ctx.tools.modelDefinitions(toolStep, this.bindings(toolStep.agent, toolStep)).map(definition => ({
       ...projectToolSchema(definition, false),
       output: definition.output.schema,
     })), runtime.programFormat)
@@ -200,7 +200,7 @@ export class PtcToolRegistry implements ToolRegistry {
         for (const group of groupToolSdkSchemas(registry.bindings().map(definition => ({
           ...projectToolSchema(definition, false),
           output: definition.output.schema,
-        })))) {
+        })), name => ctx.tools.isProgressive(name))) {
           if (registry.groupSections.has(group.key)) continue
           const key = group.key
           registry.groupSections.set(key, ctx.systemPrompt.section({
@@ -227,10 +227,10 @@ export class PtcToolRegistry implements ToolRegistry {
    * @returns the step's groups in key order.
    */
   sdkGroups(toolStep: ToolStep): ToolSdkGroup[] {
-    return groupToolSdkSchemas(this.bindings(toolStep.agent, toolStep).map(definition => ({
+    return groupToolSdkSchemas(this.ctx.tools.modelDefinitions(toolStep, this.bindings(toolStep.agent, toolStep)).map(definition => ({
       ...projectToolSchema(definition, false),
       output: definition.output.schema,
-    })))
+    })), name => this.ctx.tools.isProgressive(name))
   }
 
   /**

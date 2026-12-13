@@ -76,6 +76,7 @@ function printed(value: JsonValue): PtcRunResult {
 }
 
 interface SetupOptions {
+  progressiveTools?: string[]
   mode?: 'native' | 'ptc'
   maxSubCallsPerMinute?: number
   maxParallelSubCalls?: number
@@ -89,7 +90,7 @@ async function setup(options: SetupOptions = {}) {
   await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjections)
   await ctx.plugin(SystemPrompt, { ...options.toolOrder ? { toolOrder: options.toolOrder } : {} })
-  await ctx.plugin(ToolRuntime)
+  await ctx.plugin(ToolRuntime, { progressiveTools: options.progressiveTools ?? [] })
   const executor = options.mode === 'native' ? mountNativeRoot(ctx) : new PtcToolRegistry(ctx, { name: RUN_CODE_NAME, config: {
     ...options.maxSubCallsPerMinute !== undefined ? { maxSubCallsPerMinute: options.maxSubCallsPerMinute } : {},
     ...options.maxParallelSubCalls !== undefined ? { maxParallelSubCalls: options.maxParallelSubCalls } : {},
@@ -324,6 +325,54 @@ function sdkText(assembly: { readonly sections: readonly { readonly name: string
 }
 
 describe('mode-aware wire contribution', () => {
+  it.each(['native', 'ptc'] as const)('progressive details in %s respect scope and dispatch', async (mode) => {
+    const { ctx, runtime } = await setup({ mode, progressiveTools: ['workflow', 'hidden'] })
+    onTestFinished(() => ctx.fiber.dispose())
+    const calls = registerEcho(ctx, 'workflow')
+    registerEcho(ctx, 'hidden')
+    registerEcho(ctx, 'mcp__github__load_tools')
+    const { scope, agent } = await mintAgentScope(ctx)
+    scope.ctx.tools.restrict({ deny: ['hidden'] })
+    const view = async (owner: Agent) => {
+      const prompt = await assembleStep(ctx, owner)
+      return JSON.stringify(prompt.tools) + sdkText(prompt)
+    }
+    const builtin = async () => (await assembleStep(ctx, agent)).sections.find(section => section.name === 'tools:sdk/builtin')?.text
+    const fixed = await builtin()
+    const initial = await view(agent)
+    expect(initial).toContain('Catalog: workflow')
+    expect(initial).not.toContain('hidden')
+    expect(initial).not.toContain('Echo tool workflow')
+    expect(initial).toContain('mcp__github__load_tools')
+    const call = async (name: string, args: Record<string, string | string[]>) => {
+      const ptc = mode === 'ptc'
+      if (ptc) runtime.behavior = async (request) => {
+        await request.bindings[0]!.functions[name]!(args)
+        return { output: [] }
+      }
+      return executeCall(ctx, { agent, signal: testToolSignal, toolStep: ToolStep.capture(ctx.tools, agent),
+        name: ptc ? RUN_CODE_NAME : name, callId: brandString<ToolCallId>(name),
+        arguments: ptc ? { code: 'program', description: 'test' } : args })
+    }
+    expect((await call('load_tool_details', { tools: ['hidden'] })).isError).toBe(true)
+    expect((await call('load_tool_details', { tools: ['workflow'] })).isError).toBe(false)
+    expect(await view(agent)).toContain('Echo tool workflow')
+    if (mode === 'ptc') {
+      expect(fixed).toContain('load_tool_details')
+      expect(await builtin()).toBe(fixed)
+    }
+    const fallback = await mintAgentScope(ctx)
+    fallback.scope.ctx.tools.restrict({ deny: ['load_tool_details'] })
+    expect(await view(fallback.agent)).toContain('Echo tool workflow')
+    expect(await view(await stepAgent(ctx, 'peer'))).not.toContain('Echo tool workflow')
+    expect((await call('workflow', { value: 'done' })).isError).toBe(false)
+    expect(calls).toHaveLength(1)
+    scope.ctx.tools.restrict({ deny: ['workflow'] })
+    expect(await view(agent)).not.toContain('workflow')
+    expect(await view(agent)).not.toContain('load_tool_details')
+    expect((await call('workflow', { value: 'blocked' })).isError).toBe(true)
+    expect(calls).toHaveLength(1)
+  })
   it('updates only the changed MCP SDK group and keeps scoped bindings complete', async () => {
     const { ctx } = await setup()
     try {

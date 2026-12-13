@@ -8,7 +8,8 @@ import type { AssembleContext } from '@deepseek-ai/dsh-system-prompt'
 import { ToolRegistryUnavailableError } from './registry.ts'
 import type { ToolRegistry, ToolBatchInput, ToolBatchResult } from './registry.ts'
 import './events.ts'
-import { projectToolSchema } from './schema.ts'
+import { AgentToolRegistry } from './agent-tools.ts'
+import { defineTool, projectToolSchema } from './schema.ts'
 import { RUN_CODE_NAME, ToolCompositionError, ToolNotFoundError } from './contracts.ts'
 import type { ToolDefinition, ToolGuidance, ToolRestriction, ToolExecution, ToolGuard, ToolGuardDenial } from './contracts.ts'
 import { assertToolDefinition, collectToolCandidates, findToolCandidate, listToolCandidates, mergeToolCandidate, resolveToolCandidate, resolveToolList } from './entries.ts'
@@ -113,6 +114,7 @@ class GuardLayer {
 export class ToolsService extends Service implements ToolRegistry {
   static inject = ['systemPrompt']
   static Config = z.object({
+    progressiveTools: z.array(z.string()).default([]),
     mode: z.never().description('Removed. Mount a native or PTC root tool registry instead.'),
     maxParallelSubCalls: z.never().description('Moved to the PTC tool registry configuration.'),
   })
@@ -134,23 +136,84 @@ export class ToolsService extends Service implements ToolRegistry {
   private readonly includedRoots = new WeakSet<ToolRegistry>()
   /** Registered tools with guidance by section name; their registrations render the shared section. */
   private readonly guidanceTools = new Map<string, ToolDefinition[]>()
-  /** The registrations each scope sees, which every selected root includes. */
+  private readonly deferred: Set<string>
+  private readonly details = new AgentToolRegistry()
+  private readonly loader?: ToolDefinition
+  private readonly catalogs = new WeakMap<ToolStep['agent'], Set<string>>()
+
   private readonly registrations: ToolSource = {
-    get: (name, scope) => this.registered(name, scope),
-    getAll: scope => listToolCandidates(this.visible(scope)),
+    get: (name, scope) => {
+      const tool = this.registered(name, scope)
+      if (scope && this.loader && tool === this.loader && !this.registrations.getAll(scope).includes(tool)) return undefined
+      return tool
+    },
+    getAll: (scope) => {
+      const tools = listToolCandidates(this.visible(scope))
+      if (!scope || !this.loader || tools.some(tool => this.deferred.has(tool.name))) return tools
+      return tools.filter(tool => tool !== this.loader)
+    },
   }
 
-  constructor(ctx: Context) {
+  constructor(ctx: Context, config: { progressiveTools?: string[] } = {}) {
     super(ctx, 'tools')
+    this.deferred = new Set(config.progressiveTools?.filter(name => name !== 'load_tool_details' && !name.startsWith('mcp__')))
+    if (this.deferred.size) {
+      this.details.include(this.registrations)
+      this.loader = defineTool({
+        name: 'load_tool_details',
+        description: 'Load detailed signatures for the next step. Request related names together.',
+        parameters: { tools: { type: 'array', required: true, items: { type: 'string' } } },
+        output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
+        execute: ({ tools }, { agent, signal }) => {
+          signal.throwIfAborted()
+          const catalog = agent && this.catalogs.get(agent)
+          if (!agent || !catalog) throw new Error('No active catalog')
+          const selected = new Set(this.details.getAll(agent).map(tool => tool.name))
+          const valid = [...new Set(tools)].filter(name => catalog.has(name) && this.registered(name, agent))
+          if (!valid.length) throw new Error('Use exact names from the current catalog')
+          this.details.set(agent, [...selected, ...valid])
+          return Promise.resolve('Available next step: ' + valid.join(', '))
+        },
+      })
+      this.register(this.loader)
+    }
     ctx.systemPrompt.tools(({ scope, toolStep }) => {
       const declared = toolStep !== undefined && toolStep.agent === scope
         ? toolStep.declarations
         : this.getAll(scope)
       return {
-        schemas: declared.map(definition => projectToolSchema(definition, false)),
+        schemas: (toolStep ? this.modelDefinitions(toolStep, declared) : declared).map(definition => projectToolSchema(definition, false)),
         knownNames: [...new Set([...declared.map(definition => definition.name), ...this.names(scope).known])],
       }
     })
+  }
+
+  /** Independently update progressive SDK declarations without rewriting the built-ins. */
+  isProgressive(name: string): boolean {
+    return this.deferred.has(name)
+  }
+
+  /** Project only model-facing details. Execution and approval use the original step. */
+  modelDefinitions(step: ToolStep, tools: readonly ToolDefinition[]): readonly ToolDefinition[] {
+    const loader = this.loader
+    if (!loader) return tools
+    const entry = tools.find(tool => tool === loader || tool.origin === loader)
+    if (!entry) return tools
+    const catalog = new Set(tools.filter(tool => this.deferred.has(tool.name)).map(tool => tool.name))
+    if (!catalog.size) return tools.filter(tool => tool !== entry)
+    const agent = step.agent
+    if (!this.catalogs.has(agent)) {
+      const previous = agent.session.requestHeader()?.tools ?? []
+      if (previous.some(tool => tool.name === loader.name)) {
+        this.details.set(agent, previous.map(tool => tool.name).filter(name => catalog.has(name) && this.registered(name, agent)))
+      }
+    }
+    this.catalogs.set(agent, catalog)
+    const active = new Set(this.details.getAll(agent).map(tool => tool.name))
+    return tools.filter(tool => !catalog.has(tool.name) || active.has(tool.name))
+      .map(tool => tool !== entry ? tool : {
+        ...entry, description: entry.description + ' Catalog: ' + [...catalog].sort().join(', '),
+      })
   }
 
   /**

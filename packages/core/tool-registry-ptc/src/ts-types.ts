@@ -318,7 +318,7 @@ export function toolSdkGroupKey(name: string): string {
 
 /** Encode source keys injectively as TypeScript identifier suffixes (including case and punctuation). */
 function groupIdent(key: string): string {
-  return key.replace(/[^A-Za-z0-9]/gu, char => `_${char.codePointAt(0)!.toString(16)}_`)
+  return key.replace(/[^A-Za-z0-9]/gu, char => `_${char.codePointAt(0)?.toString(16)}_`)
 }
 
 /** Lexicographic schema order shared by every rendering. */
@@ -333,10 +333,10 @@ function sortedSchemas(schemas: readonly ToolSdkSchema[]): ToolSdkSchema[] {
  * @param schemas - the tool schemas to declare.
  * @returns groups in key order.
  */
-export function groupToolSdkSchemas(schemas: readonly ToolSdkSchema[]): ToolSdkGroup[] {
+export function groupToolSdkSchemas(schemas: readonly ToolSdkSchema[], isProgressive?: (name: string) => boolean): ToolSdkGroup[] {
   const groups = new Map<string, ToolSdkSchema[]>()
   for (const schema of schemas) {
-    const key = toolSdkGroupKey(schema.name)
+    const key = isProgressive?.(schema.name) ? 'details' : toolSdkGroupKey(schema.name)
     const list = groups.get(key)
     if (list === undefined) groups.set(key, [schema])
     else list.push(schema)
