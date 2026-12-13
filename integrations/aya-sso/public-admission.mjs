@@ -39,7 +39,8 @@ export function apply(ctx) {
   const projectNativeTask=process.env.AYA_HARNESS_POWER_NATIVE_COMPOSER_PILOT==='true'
   if(projectNativeTask&&(!projectModels||projectText||execution))throw Error('AYA_POWER_NATIVE_COMPOSER_CONFIG')
   const localText=projectText||projectNativeTask
-  const guestText=principal=>projectNativeTask&&principal.identityKind==='guest'
+  // Keep prompt, replay and cancellation on the same authorized route for a peer.
+  const guestText=principal=>projectNativeTask&&principal.identityKind==='guest'&&peers.get(idOf(principal))?.guestTasks!==true
   const coordinator=projectBootstrap?createPowerProvisionCoordinator({root,registry:ctx.workspaceRegistry}):undefined
   const peers=new Map()
   const idOf=p=>JSON.stringify([p.identityKind,p.subject])
@@ -69,6 +70,11 @@ export function apply(ctx) {
       }catch{/* no stale fallback on lookup failure */}
       if(!stillCurrent())return
       clearTimeout(entry.projectTimer)
+      if(snapshot&&projectNativeTask&&claim.identityKind==='guest'){
+        const enabled=snapshot.guestTasks===true
+        if(entry.guestTasks!==undefined&&entry.guestTasks!==enabled){drop(id,entry);return}
+        entry.guestTasks=enabled
+      }
       entry.projectSnapshot=snapshot
       if(snapshot){
         entry.projectTimer=setTimeout(()=>{
@@ -151,7 +157,7 @@ export function apply(ctx) {
       // Workspace.attachSession prepends the newest session. Reuse a blank
       // on retries, but let Harness mint the next conversation after a turn.
       const first=defaultPowerSessionId(project)
-      const signed=projectNativeTask&&principal.identityKind==='account'
+      const signed=projectNativeTask&&!guestText(principal)
       const latest=signed?rows.find(w=>w.id===project.workspaceId).sessionIds.find(ownsSession):undefined
       if(latest){
         const history=await projectClient.readPowerPresentation(entry.assertion,latest,entry.peer.signal)
@@ -229,7 +235,7 @@ export function apply(ctx) {
       ctx.on('file-upload/authorize',async(peer,request,next)=>{
         const principal=peer.principal
         if(principal.kind!=='aya-user')return next()
-        if(guestText(principal))return false
+        if(principal.identityKind==='guest')return false
         const url=new URL(request.url)
         const id=url.searchParams.get('sessionId'),name=url.searchParams.get('name')
         const mediaType=url.searchParams.get('mediaType')
@@ -249,6 +255,7 @@ export function apply(ctx) {
       ctx.on('aya-public/signed-prompt',async(principal,request,selection,attachments,signal,next)=>{
         if(principal.kind!=='aya-user')return next()
         const id=request.sessionId
+        await peers.get(idOf(principal))?.projectPending
         if(guestText(principal)){
           if(!publicTextPrompt({sessionIds:[id]},request))throw Error('AYA_POWER_PROMPT_INVALID')
           const policy=await authorize(principal,id)
@@ -269,7 +276,7 @@ export function apply(ctx) {
         const hasFiles=content.some(part=>part.type==='file')
         if(Buffer.byteLength(prompt)>16000||!prompt&&!hasFiles)throw Error('AYA_POWER_PROMPT_INVALID')
         const policy=await authorize(principal,id)
-        if(!policy.requestedCapabilities?.includes('code-execution')||hasFiles&&!policy.requestedCapabilities.includes('file-upload')||webSearch&&!policy.requestedCapabilities.includes('web-search'))throw Error('AYA_POWER_TOOLS_DENIED')
+        if(principal.identityKind==='guest'&&hasFiles||!policy.requestedCapabilities?.includes('code-execution')||hasFiles&&!policy.requestedCapabilities.includes('file-upload')||webSearch&&!policy.requestedCapabilities.includes('web-search'))throw Error('AYA_POWER_TOOLS_DENIED')
         const selected=await selection()
         const current=await authorize(principal,id)
         signal.throwIfAborted()
@@ -295,7 +302,9 @@ export function apply(ctx) {
         }
       })
       ctx.on('aya-public/signed-follow',async(principal,request,opening,signal,next)=>{
-        if(principal.kind!=='aya-user'||guestText(principal))return next()
+        if(principal.kind!=='aya-user')return next()
+        await peers.get(idOf(principal))?.projectPending
+        if(guestText(principal))return next()
         if(request.address?.kind!=='session')throw denied()
         const id=request.address.sessionId
         const entry=peers.get(idOf(principal))
@@ -303,13 +312,19 @@ export function apply(ctx) {
         const stop=AbortSignal.any([signal,entry.peer.signal])
         return (async function*(){
           const updates=eventIterator(settled,id,{signal:stop})
+          // A pre-upgrade guest can reopen a session with genuine public text turns.
+          // Keep its immutable prefix visible. New events come only from the private Host.
+          let prefix=[],turnOffset=0
           const read=async()=>{
             while(!stop.aborted){
               await authorize(principal,id)
               try{
                 const data=await projectClient.readPowerPresentation(entry.assertion,id,stop)
                 if(data.sessionId!==id||!Array.isArray(data.records)||data.records.some((record,index)=>record?.type!=='event'||record.event?.seq!==index))throw denied()
-                return data.records
+                if(!prefix.length)return data.records
+                return prefix.concat(data.records.map(({event})=>({type:'event',event:{...event,
+                  seq:prefix.length+event.seq,data:Number.isInteger(event.data.turn)
+                    ?{...event.data,turn:event.data.turn+turnOffset}:event.data}})))
               }catch(error){
                 if(error?.status!==409||!active.has(id))throw error
                 await updates.next()
@@ -321,6 +336,13 @@ export function apply(ctx) {
             let local
             for await(const frame of opening()){local=frame;break}
             if(local?.type!=='snapshot')throw denied()
+            if(principal.identityKind==='guest'&&local.records.some(r=>r.event?.type==='user/message')){
+              const end=local.records.findLastIndex(r=>r.event?.type==='turn/end')
+              if(end>=0){
+                prefix=local.records.slice(0,end+1)
+                turnOffset=prefix[end].event.data.turn
+              }
+            }
             const records=await read()
             let cursor=records.length-1
             const lastPrompt=records.findLast(record=>record.event.type==='user/message')
@@ -361,7 +383,8 @@ export function apply(ctx) {
         if(!identity)throw denied()
         const policy=await projectClient.policy({kind:identity.kind,id:identity.id},context.signal)
         if(policy?.plan!==identity.plan)throw denied()
-        return {...current,sections:[...current.sections.filter(s=>s.name!=='aya:global'&&s.name!=='aya:plan'),...publicPromptSections(policy)]}
+        return {...current,sections:[...current.sections.filter(s=>s.name!=='aya:global'&&s.name!=='aya:plan'),...publicPromptSections(policy),
+          ...(identity.kind==='guest'?[{name:'aya:text-only',order:21,text:'No tools or filesystem are available in this text session. Provide complete runnable code inline when requested. Do not claim to create files or emit tool markers.',interpolate:false}]:[])]}
       })
       ctx.on('aya-public/output-limit',async(sessionId,signal,next)=>{
         const identity=await resolveProjectIdentity(sessionId)

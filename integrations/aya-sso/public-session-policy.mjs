@@ -40,6 +40,17 @@ export function publicTextPrompt(workspace,request){
  return bytes>0&&request.content.some(p=>p.text.trim().length>0)
 }
 
+// Some providers return a textual file-write control marker and then stop.
+// Never execute model text or report this as a successfully completed turn.
+export async function* checkedCompletion(chunks){
+ let tail=''
+ for await(const chunk of chunks){
+  if(chunk.type==='block-end'&&chunk.block?.type==='text')tail=(tail+chunk.block.text.trimEnd()).slice(-32)
+  if(chunk.type==='finish'&&chunk.reason?.kind==='stop'&&/(?:^|\n)\s*<\|(?:write_src\|>)?$/.test(tail))throw Error('AYA_INCOMPLETE_FILE_RESPONSE')
+  yield chunk
+ }
+}
+
 /** Read the policy at assembly time; names stay stable across admin edits. */
 export function publicPromptSections(policy){
  if(!policy||typeof policy.globalSystemPrompt!=='string'||typeof policy.planSystemPrompt!=='string'||policy.globalSystemPrompt.length>12000||policy.planSystemPrompt.length>12000)throw Error('AYA_NATIVE_POLICY_DENIED')

@@ -1,3 +1,4 @@
+import { checkedCompletion } from './public-session-policy.mjs'
 import { request } from 'node:http'
 import { randomBytes } from 'node:crypto'
 
@@ -227,7 +228,7 @@ export function installPublicExecution(ctx,resolveIdentity,client,{projectText=f
       await check()
       timer=setInterval(()=>{if(pending||signal.aborted)return;pending=true;void check().catch(()=>ctl.abort(Error('AYA_POWER_REVOKED'))).finally(()=>{pending=false})},2000)
       timer.unref()
-      for await(const chunk of client.relay.stream(attempt,reservationId,{...options,signal})){
+      for await(const chunk of checkedCompletion(client.relay.stream(attempt,reservationId,{...options,signal}))){
         signal.throwIfAborted();yield chunk
       }
     }finally{clearInterval(timer);ctl.abort()}

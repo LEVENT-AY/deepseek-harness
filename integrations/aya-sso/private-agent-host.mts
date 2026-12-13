@@ -32,7 +32,7 @@ import * as ToolBash from '@deepseek-ai/dsh-tool-bash'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import * as ToolSkill from '@deepseek-ai/dsh-tool-skill'
 import { createNativeAgentRunRouter } from './public-agent-projection.mjs'
-import { publicPromptSections } from './public-session-policy.mjs'
+import { checkedCompletion, publicPromptSections } from './public-session-policy.mjs'
 
 const deny=()=>{throw Error('AYA_PRIVATE_NATIVE_HOST_DENIED')}
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x)
@@ -261,7 +261,7 @@ export async function executePrivateNativeHost({admin,openStream,signal,scope,st
       }
       messages.push({...m,content})
      }
-     for await(const chunk of dispatch({...body,messages},callSignal)){
+     for await(const chunk of checkedCompletion(dispatch({...body,messages},callSignal))){
      if(chunk.type==='finish'&&chunk.reason?.kind==='stop')terminalStop=true
      yield chunk
     }
