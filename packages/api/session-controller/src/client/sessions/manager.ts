@@ -9,6 +9,7 @@ import type {
   SessionControlFrame,
   SessionProjectionHints,
   SessionRenameValue,
+  SessionRequestId,
   SessionSummary,
 } from '../../types.ts'
 import { mergeOrderedBaseline } from '../ordered-baseline.ts'
@@ -706,10 +707,10 @@ export class SessionManager {
    * @param sessionId - Session whose Agent state changed.
    * @param running - current Agent running state.
    */
-  handleSessionStatus(sessionId: SessionId, running: boolean): void {
+  handleSessionStatus(sessionId: SessionId, running: boolean, requestId?: SessionRequestId): void {
     if (!this.disposed && running) this.engagedSessions.add(sessionId)
     this.recordMutation({ kind: 'status', sessionId, running, agentAvailable: true })
-    this.sessions.get(sessionId)?.handleRunning(running)
+    this.sessions.get(sessionId)?.handleRunning(running, requestId)
   }
 
   /**

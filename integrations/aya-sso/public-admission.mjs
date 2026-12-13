@@ -288,10 +288,11 @@ export function apply(ctx) {
         const cancellation=new AbortController()
         const run={principal,cancellation}
         active.set(id,run)
-        ctx.emit('api-session/status',id,true)
         try{
           const files=hasFiles?await attachments():[]
           const task={taskId:request.requestId,sessionId:id,model:'harness:'+model.provider+'/'+model.model,prompt:prompt||'Use the attached files.',deliverFiles:current.requestedCapabilities.includes('file-create')?'auto':false,files,...(webSearch?{webSearch:true}:{})}
+          signal.throwIfAborted()
+          ctx.emit('api-session/status',id,true,task.taskId)
           const result=await projectClient.runPowerTask(entry.assertion,task,AbortSignal.any([signal,entry.peer.signal,cancellation.signal]))
           if(result.taskId!==task.taskId||result.state!=='worker-exited')throw denied()
           return {accepted:true}

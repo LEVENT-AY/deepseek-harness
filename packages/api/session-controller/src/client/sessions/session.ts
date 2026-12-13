@@ -624,7 +624,9 @@ export class Session implements SessionFace {
    * Running-bit relay from the host stream (list entry and snapshot stay consistent).
    * @param running - the new running state.
    */
-  handleRunning(running: boolean): void {
+  handleRunning(running: boolean, requestId?: SessionRequestId): void {
+    // A signed task's RPC remains open until exit. Only acknowledge the originating submission.
+    if (running && requestId !== undefined && this.submissionSettlements.has(requestId)) this.acceptPrompt(requestId)
     // Running converts display state without establishing durable turn history.
     if (running && this.blankBit) {
       this.blankBit = false

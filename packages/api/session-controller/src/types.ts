@@ -624,8 +624,9 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      * @param sessionId - Agent and Session identity.
      * @param running - whether the Agent is running.
+     * @param requestId - submitting client request when a signed task starts.
      */
-    'api-session/status'(sessionId: SessionId, running: boolean): void
+    'api-session/status'(sessionId: SessionId, running: boolean, requestId?: SessionRequestId): void
     /**
      * One user-authored durable message advanced Session list activity.
      * @mode emit

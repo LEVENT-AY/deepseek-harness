@@ -821,7 +821,7 @@
 .ayaAccountPanel a, .ayaAccountPanel button { color: inherit; text-align: start; padding: 6px; text-decoration: none; }
 .ayaAccountPanel a:hover, .ayaAccountPanel button:hover { background: var(--dsw-alias-interactive-bg-hover); }
 @media (max-width: 767px) {
-  .header.ayaHeader { grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 100px) auto; padding-inline: 6px; gap: 3px; }
+  .header.ayaHeader { grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 100px) auto; padding-inline: 6px; padding-inline-start: max(44px, var(--dsh-frame-leading-clearance, 0px)); gap: 3px; }
   .ayaHeader .titleCluster { flex: 1; min-width: 0; }
   .ayaHeader .headerUtilities { gap: 2px; margin-inline-start: 0; }
   .ayaAccount summary { font-size: 12px; padding: 5px; }
@@ -836,3 +836,13 @@
 :global(html[dir='rtl']) .root :global(pre),
 :global(html[dir='rtl']) .root :global(code) { direction: ltr; unicode-bidi: isolate; text-align: start; }
 :global(html[dir='rtl']) .root :global([contenteditable='true']) { unicode-bidi: plaintext; }
+
+.root:global([data-aya-public-main]) :is(p, li, h1, h2, h3, h4, blockquote, [data-message-bubble], [contenteditable='true']) {
+  unicode-bidi: plaintext;
+  text-align: start;
+}
+.root:global([data-aya-public-main]) :is(pre, code) {
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+}

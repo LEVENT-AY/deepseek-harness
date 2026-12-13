@@ -6460,10 +6460,10 @@ export const EVENT_API: readonly EventApiEntry[] = [
   {
     name: 'api-session/status',
     mode: 'emit',
-    signature: '\'api-session/status\'(sessionId: SessionId, running: boolean): void',
+    signature: '\'api-session/status\'(sessionId: SessionId, running: boolean, requestId?: SessionRequestId): void',
     summary: 'One Agent changed running state.',
     description: 'One Agent changed running state.',
-    parameters: [{ name: 'sessionId', description: 'Agent and Session identity.' }, { name: 'running', description: 'whether the Agent is running.' }],
+    parameters: [{ name: 'sessionId', description: 'Agent and Session identity.' }, { name: 'running', description: 'whether the Agent is running.' }, { name: 'requestId', description: 'submitting client request when a signed task starts.' }],
   },
   {
     name: 'app-boot/config-reload',
